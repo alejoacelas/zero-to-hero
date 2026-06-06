@@ -7,11 +7,17 @@ local M = {}
 
 local HOME = os.getenv("HOME")
 local BASE_DIR = os.getenv("Z2H_BASE_DIR") or (HOME .. "/Movies/zero-to-hero")
+local MODULE_PATH = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+local REPO_DIR = MODULE_PATH:match("^(.*)/tools/hammerspoon/zero%-to%-hero%.lua$") or (HOME .. "/code/zero-to-hero")
 local active = false
 local dayDir = nil
 local inputTap = nil
 local activityTimer = nil
 local menu = nil
+local doctorTask = nil
+local doctorStatus = nil
+local doctorSummary = nil
+local refreshMenu = nil
 
 local eventTypes = hs.eventtap.event.types
 
@@ -29,7 +35,13 @@ local function ensureDayDir()
   mkdir(dayDir .. "/terminal")
   mkdir(dayDir .. "/transcript")
   mkdir(dayDir .. "/exports")
+  mkdir(dayDir .. "/browser")
+  mkdir(dayDir .. "/reports")
   return dayDir
+end
+
+local function showAlert(message, seconds)
+  hs.alert.show(message, nil, nil, seconds or 5)
 end
 
 local function appendJson(path, payload)
@@ -135,7 +147,104 @@ local function recordActivity(reason)
   appendJson(dayDir .. "/activity.jsonl", payload)
 end
 
-local function refreshMenu()
+local function truncate(value, maxLength)
+  value = tostring(value or "")
+  if #value <= maxLength then
+    return value
+  end
+  return value:sub(1, maxLength - 3) .. "..."
+end
+
+local function parseDoctorOutput(exitCode, stdout, stderr)
+  local text = table.concat({ stderr or "", stdout or "" }, "\n")
+  local failures = {}
+  local warnings = {}
+
+  for line in text:gmatch("[^\r\n]+") do
+    local status, check, detail = line:match("^(%u+)%s+([^:]+):%s*(.*)$")
+    if status == "FAIL" then
+      table.insert(failures, truncate(check .. ": " .. detail, 120))
+    elseif status == "WARN" then
+      table.insert(warnings, truncate(check .. ": " .. detail, 120))
+    end
+  end
+
+  local status = "PASS"
+  if #failures > 0 or exitCode ~= 0 then
+    status = "FAIL"
+  elseif #warnings > 0 then
+    status = "WARN"
+  end
+
+  local lines = { "Z2H doctor " .. status }
+  table.insert(lines, string.format("%d fail, %d warn", #failures, #warnings))
+
+  for index = 1, math.min(#failures, 3) do
+    table.insert(lines, "FAIL " .. failures[index])
+  end
+  for index = 1, math.min(#warnings, 2) do
+    table.insert(lines, "WARN " .. warnings[index])
+  end
+
+  if #failures == 0 and #warnings == 0 then
+    table.insert(lines, "Capture checks look ready.")
+  end
+
+  return {
+    status = status,
+    text = table.concat(lines, "\n"),
+    tooltip = string.format("Doctor %s: %d fail, %d warn", status, #failures, #warnings),
+  }
+end
+
+local function runDoctorStatus()
+  ensureDayDir()
+
+  if doctorTask then
+    showAlert("Z2H doctor already running", 3)
+    return
+  end
+
+  doctorStatus = "CHECK"
+  doctorSummary = {
+    status = "CHECK",
+    text = "Z2H doctor checking...",
+    tooltip = "Doctor check is running",
+  }
+  refreshMenu()
+  showAlert("Z2H doctor checking...", 3)
+
+  local args = {
+    "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "Z2H_BASE_DIR=" .. BASE_DIR,
+    REPO_DIR .. "/bin/z2h",
+    "doctor",
+    "--skip-smoke-recording",
+  }
+
+  doctorTask = hs.task.new("/usr/bin/env", function(exitCode, stdout, stderr)
+    doctorTask = nil
+    doctorSummary = parseDoctorOutput(exitCode, stdout, stderr)
+    doctorStatus = doctorSummary.status
+    refreshMenu()
+    showAlert(doctorSummary.text, 12)
+  end, args)
+
+  if doctorTask then
+    doctorTask:start()
+  else
+    doctorStatus = "FAIL"
+    doctorSummary = {
+      status = "FAIL",
+      text = "Z2H doctor FAIL\nCould not start doctor task.",
+      tooltip = "Doctor FAIL: could not start task",
+    }
+    refreshMenu()
+    showAlert(doctorSummary.text, 8)
+  end
+end
+
+refreshMenu = function()
   if not menu then
     menu = hs.menubar.new()
   end
@@ -143,8 +252,26 @@ local function refreshMenu()
     return
   end
 
-  menu:setTitle(active and "Z2H REC" or "Z2H")
-  menu:setTooltip(active and "Zero to Hero capture logger is recording local input/activity" or "Zero to Hero capture logger is stopped")
+  local title = "Z2H"
+  if active then
+    if doctorStatus == "CHECK" then
+      title = "Z2H CHECK"
+    elseif doctorStatus == "FAIL" then
+      title = "Z2H FAIL"
+    elseif doctorStatus == "WARN" then
+      title = "Z2H WARN"
+    else
+      title = "Z2H REC"
+    end
+  end
+
+  local tooltip = active and "Zero to Hero capture logger is recording local input/activity" or "Zero to Hero capture logger is stopped"
+  if doctorSummary and doctorSummary.tooltip then
+    tooltip = tooltip .. "\n" .. doctorSummary.tooltip
+  end
+
+  menu:setTitle(title)
+  menu:setTooltip(tooltip)
   menu:setMenu({
     {
       title = active and "Stop local logger" or "Start local logger",
@@ -154,6 +281,12 @@ local function refreshMenu()
         else
           M.start()
         end
+      end,
+    },
+    {
+      title = doctorTask and "Doctor status: running..." or "Run doctor status",
+      fn = function()
+        runDoctorStatus()
       end,
     },
     {
@@ -211,7 +344,7 @@ function M.start()
   })
   recordActivity("start")
   refreshMenu()
-  hs.alert.show("Z2H local logger on")
+  runDoctorStatus()
 end
 
 function M.stop()
@@ -230,8 +363,9 @@ function M.stop()
     })
   end
   active = false
+  doctorStatus = nil
   refreshMenu()
-  hs.alert.show("Z2H local logger off")
+  showAlert("Z2H local logger off", 4)
 end
 
 hs.hotkey.bind({ "cmd", "ctrl", "alt", "shift" }, "R", function()
