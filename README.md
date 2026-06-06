@@ -1,153 +1,105 @@
 # Zero to Hero Capture Kit
 
-Local starter kit for recording the “Zero to Hero: Becoming an AI Power User” daily workflow.
+This repo is for recording the raw material behind **Zero to Hero: Becoming an AI Power User**.
 
-## Project Intent
+The idea is simple: start from a fresh Mac, record the real workflow, and keep enough structured data that an agent can later reconstruct what happened.
 
-Zero to Hero is a daily public learning series about becoming an AI power user
-from a fresh Mac setup onward. The goal is to document the real workflow, publish
-safe short highlights, keep redacted source recordings where appropriate, and
-build a dependency trail so viewers can start from day zero and try one practical
-AI workflow at a time.
+This repo is capture-first. Editing, indexing, redaction, OCR, and transcript polishing come later.
 
-## Quick Start
+## What We Are Trying To Capture
 
-On a fresh Mac, follow [docs/fresh-mac-setup.md](docs/fresh-mac-setup.md).
+We want a machine-readable record of a work session:
 
-For a prepared Mac, run the capture doctor:
+- what was visible on screen,
+- what app/window was active,
+- what was typed,
+- what browser page was open,
+- what terminal commands ran,
+- when each recording started and stopped,
+- whether the capture stack was healthy.
 
-```sh
-./bin/z2h doctor
-```
-
-Start the zero-friction capture session:
-
-```sh
-./bin/z2h session
-```
-
-This runs the doctor, starts the browser URL watcher, records screen video in
-segments, and writes a capture report when the session ends.
-
-Defaults:
-
-- Total cap: 8 hours.
-- Segment length: 15 minutes.
-- Browser URL polling: every 2 seconds.
-
-Override the duration or segment size:
-
-```sh
-Z2H_RECORD_SECONDS=1800 Z2H_SEGMENT_SECONDS=300 ./bin/z2h session
-```
-
-Stop with `Ctrl-C` in the terminal running the session.
-
-If you only want one native macOS recording file:
-
-```sh
-./bin/z2h start
-```
-
-Stop the screen recording with `Command-Control-Escape` or the macOS menu-bar stop button.
-By default `z2h start` caps the recording at 8 hours. Override it with:
-
-```sh
-Z2H_RECORD_SECONDS=1800 ./bin/z2h start
-```
-
-Open today’s capture folder:
-
-```sh
-./bin/z2h folder
-```
-
-Write a capture-stream health report:
-
-```sh
-./bin/z2h report
-```
-
-Turn raw input logs into something readable:
-
-```sh
-./bin/z2h inputs
-```
-
-This writes:
-
-- `inputs-readable.md`
-- `typed-fragments.tsv`
-
-If recording sidecars exist, these files include sync offsets such as
-`screen-20260606-080135.mov +00:00:16.000`.
-
-Keep rebuilding those files while you record:
-
-```sh
-./bin/z2h watch-inputs 30
-```
-
-Backfill or refresh sync metadata for videos in today’s `raw/` folder:
-
-```sh
-./bin/z2h sync
-```
-
-Each recording gets a sidecar next to the video:
-
-```text
-raw/screen-YYYYMMDD-HHMMSS.mov.z2h.json
-```
-
-The sidecar stores UTC start/end timestamps, Unix epoch timestamps, file timestamps,
-and ffprobe metadata so input/activity logs can be aligned to video time.
-New input/activity events also include `ts_unix_ms` for tighter sync than the
-human-readable ISO timestamp alone.
-
-Record a terminal-only session:
-
-```sh
-./bin/z2h terminal
-```
-
-Install or repair local capture hooks:
-
-```sh
-./bin/z2h bootstrap
-./bin/z2h install-hammerspoon
-./bin/z2h install-shell-hooks
-```
-
-## What Gets Captured
-
-Daily files are written under:
+The output goes under:
 
 ```text
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/
 ```
 
-The starter kit creates:
+## Sample
 
-- `raw/*.mov` from native macOS screen recording segments
-- `raw/*.z2h.json` sidecars for video sync metadata
-- `browser/url-timeline.jsonl` from browser URL polling
-- `terminal/commands.jsonl` from zsh command hooks
-- `terminal/*.cast` from asciinema
-- `inputs.jsonl` from Hammerspoon local input logging
-- `activity.jsonl` from Hammerspoon app/window logging
-- `markers.jsonl` when you hit the marker hotkey
-- `reports/doctor-report.md` and `reports/capture-report.md`
+Small synced sample clip:
 
-## Hotkeys
+[docs/assets/sample-capture.mp4](docs/assets/sample-capture.mp4)
 
-The Hammerspoon module uses the Hyper key chord, `Cmd-Control-Option-Shift`:
+Timeline for that clip:
 
-- `Hyper-R`: toggle local input/activity logger
-- `Hyper-M`: mark an interesting moment
+[docs/assets/sample-timeline.md](docs/assets/sample-timeline.md)
 
-The logger starts automatically when Hammerspoon loads and shows a `Z2H REC` menubar item.
+That sample shows a short screen recording lined up with input/activity logs. The useful bit is the sync: the video, keystrokes, active-window log, and readable digest all point to the same moment.
 
-## Notes
+## What We Record
 
-This is a local, visible capture setup for your own Mac. It is not a hidden recorder. Review anything before publishing.
+| Stream | Tool | Example |
+|---|---|---|
+| Screen video | macOS `screencapture` segments | `raw/session-...-segment-0001.mov` |
+| Video sync metadata | `ffprobe` + `.z2h.json` sidecars | `started_at_utc: 2026-06-06T07:01:35Z` |
+| Keystrokes and mouse/scroll events | Hammerspoon event tap | `key_down`, `characters: "i"`, `app: "Google Chrome"` |
+| Readable typing bursts | `tools/readable_inputs.py` | `is this key stroke being captured? how?` |
+| Active app/window | Hammerspoon timer | `app: "Google Chrome"`, `window: "New Tab - Google Chrome"` |
+| Browser URL timeline | AppleScript browser poller | `browser: "Google Chrome"`, `url: "chrome://newtab/"` |
+| Terminal commands | zsh `preexec`/`precmd` hooks | `command: "echo z2h-hook-smoke-20260606"`, `status: 0` |
+| Visual keystroke overlay | KeyCastr | keys appear in the screen recording |
+| Capture health | `z2h doctor` and `z2h report` | checks tools, permissions, fresh logs, disk, and stream gaps |
+
+OBS is installed as an optional recorder for future all-day/multitrack setups. The current default path uses native macOS screen-recording segments because it is simple and scriptable.
+
+## Why This Is Useful Later
+
+Raw video alone is hard to search.
+
+The structured logs make later indexing possible:
+
+- video sidecars tell us exact recording spans,
+- input logs tell us what was typed,
+- app/window logs tell us where attention was,
+- browser logs recover URLs that may not be visible later,
+- terminal logs preserve commands and exit codes,
+- capture reports tell us whether a session is complete enough to trust.
+
+The goal is not to perfectly understand everything during recording. The goal is to avoid losing information that cannot be reconstructed later.
+
+## How We Check Capture Quality
+
+Every session can produce:
+
+```text
+reports/doctor-report.md
+reports/capture-report.md
+```
+
+`doctor-report.md` checks the machine before recording:
+
+- required commands exist,
+- helper apps are installed,
+- Hammerspoon is loaded,
+- macOS permissions look usable,
+- logs are fresh,
+- disk space is enough.
+
+`capture-report.md` checks the day folder after recording:
+
+- how many video sidecars exist,
+- the first and last timestamp for each stream,
+- whether browser, input, activity, and terminal streams overlap with video,
+- obvious missing capture layers.
+
+## Current Shape
+
+The main recording command is:
+
+```sh
+./bin/z2h session
+```
+
+It runs the doctor, starts browser URL capture, records screen segments, syncs metadata, rebuilds readable inputs, and writes the capture report.
+
+Setup instructions and agent runbooks live in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md), not here.
