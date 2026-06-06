@@ -155,6 +155,49 @@ local function truncate(value, maxLength)
   return value:sub(1, maxLength - 3) .. "..."
 end
 
+local function alertLineLimit()
+  local screen = hs.screen.mainScreen()
+  local frame = screen and screen:frame() or nil
+  if frame and frame.w < 1400 then
+    return 54
+  end
+  return 68
+end
+
+local function wrapLine(line, maxLength)
+  line = tostring(line or "")
+  if #line <= maxLength then
+    return { line }
+  end
+
+  local wrapped = {}
+  local remaining = line
+  while #remaining > maxLength do
+    local prefix = remaining:sub(1, maxLength)
+    local cut = prefix:match("^.*()%s+") or maxLength
+    if cut < math.floor(maxLength * 0.55) then
+      cut = maxLength
+    end
+    table.insert(wrapped, remaining:sub(1, cut):gsub("%s+$", ""))
+    remaining = remaining:sub(cut + 1):gsub("^%s+", "")
+  end
+  if #remaining > 0 then
+    table.insert(wrapped, remaining)
+  end
+  return wrapped
+end
+
+local function wrappedAlertText(lines)
+  local maxLength = alertLineLimit()
+  local wrapped = {}
+  for _, line in ipairs(lines) do
+    for _, part in ipairs(wrapLine(line, maxLength)) do
+      table.insert(wrapped, part)
+    end
+  end
+  return table.concat(wrapped, "\n")
+end
+
 local function parseDoctorOutput(exitCode, stdout, stderr)
   local text = table.concat({ stderr or "", stdout or "" }, "\n")
   local failures = {}
@@ -192,7 +235,7 @@ local function parseDoctorOutput(exitCode, stdout, stderr)
 
   return {
     status = status,
-    text = table.concat(lines, "\n"),
+    text = wrappedAlertText(lines),
     tooltip = string.format("Doctor %s: %d fail, %d warn", status, #failures, #warnings),
   }
 end
