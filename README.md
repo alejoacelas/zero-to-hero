@@ -1,0 +1,59 @@
+# Zero to Hero Capture Kit
+
+Local starter kit for recording the “Zero to Hero: Becoming an AI Power User” daily workflow.
+
+## Quick Start
+
+Install/open the helper apps, then start a native macOS recording:
+
+```sh
+./bin/z2h start
+```
+
+Stop the screen recording with `Command-Control-Escape` or the macOS menu-bar stop button.
+By default `z2h start` caps the recording at 8 hours. Override it with:
+
+```sh
+Z2H_RECORD_SECONDS=1800 ./bin/z2h start
+```
+
+Open today’s capture folder:
+
+```sh
+./bin/z2h folder
+```
+
+Record a terminal-only session:
+
+```sh
+./bin/z2h terminal
+```
+
+## What Gets Captured
+
+Daily files are written under:
+
+```text
+~/Movies/zero-to-hero/day-YYYY-MM-DD/
+```
+
+The starter kit creates:
+
+- `raw/*.mov` from native macOS screen recording
+- `terminal/*.cast` from asciinema
+- `inputs.jsonl` from Hammerspoon local input logging
+- `activity.jsonl` from Hammerspoon app/window logging
+- `markers.jsonl` when you hit the marker hotkey
+
+## Hotkeys
+
+The Hammerspoon module uses the Hyper key chord, `Cmd-Control-Option-Shift`:
+
+- `Hyper-R`: toggle local input/activity logger
+- `Hyper-M`: mark an interesting moment
+
+The logger starts automatically when Hammerspoon loads and shows a `Z2H REC` menubar item.
+
+## Notes
+
+This is a local, visible capture setup for your own Mac. It is not a hidden recorder. Review anything before publishing.
