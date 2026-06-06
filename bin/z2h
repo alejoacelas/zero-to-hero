@@ -11,6 +11,7 @@ usage() {
   cat <<'EOF'
 Usage:
   z2h start             Start native macOS screen recording into today's folder
+  z2h sync              Build sync metadata for recordings in today's raw folder
   z2h terminal          Record a terminal session with asciinema
   z2h inputs            Convert inputs.jsonl into readable Markdown/TSV
   z2h watch-inputs [N]  Rebuild readable inputs every N seconds (default: 30)
@@ -39,12 +40,159 @@ start_recording() {
   open_capture_helpers
 
   local out="$DAY_DIR/raw/screen-$(date +%Y%m%d-%H%M%S).mov"
+  local meta="$out.z2h.json"
   local seconds="${Z2H_RECORD_SECONDS:-28800}"
+  local start_utc start_epoch_ms start_local tz
+  start_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  start_epoch_ms="$(date +%s)000"
+  start_local="$(date +%Y-%m-%dT%H:%M:%S%z)"
+  tz="$(date +%Z)"
+
   echo "Recording to: $out"
   echo "Duration cap: $seconds seconds"
   echo "Stop recording with Command-Control-Escape or the macOS menu-bar stop button."
   echo "Opening KeyCastr and Hammerspoon first so keystrokes/activity are captured."
+
+  set +e
   /usr/sbin/screencapture -V "$seconds" -g -k "$out"
+  local exit_code=$?
+  set -e
+
+  write_video_metadata "$out" "$meta" "$seconds" "$start_utc" "$start_epoch_ms" "$start_local" "$tz" "$exit_code"
+  return "$exit_code"
+}
+
+json_escape() {
+  jq -Rs .
+}
+
+json_string() {
+  printf '%s' "$1" | json_escape
+}
+
+file_birth_local() {
+  stat -f '%SB' -t '%Y-%m-%dT%H:%M:%S%z' "$1" 2>/dev/null || true
+}
+
+file_mtime_local() {
+  stat -f '%Sm' -t '%Y-%m-%dT%H:%M:%S%z' "$1" 2>/dev/null || true
+}
+
+file_size_bytes() {
+  stat -f '%z' "$1" 2>/dev/null || echo 0
+}
+
+ffprobe_json() {
+  if [[ -f "$1" ]] && command -v ffprobe >/dev/null 2>&1; then
+    ffprobe -v error \
+      -show_entries format=start_time,duration,size,format_name:format_tags=creation_time \
+      -show_entries stream=index,codec_type,codec_name,start_time,duration,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels \
+      -of json "$1" 2>/dev/null || printf '{}'
+  else
+    printf '{}'
+  fi
+}
+
+write_video_metadata() {
+  local video="$1"
+  local meta="$2"
+  local duration_cap="$3"
+  local start_utc="$4"
+  local start_epoch_ms="$5"
+  local start_local="$6"
+  local timezone_name="$7"
+  local exit_code="$8"
+  local override_end_utc="${9:-}"
+  local override_end_epoch_ms="${10:-}"
+  local override_end_local="${11:-}"
+  local end_utc end_epoch_ms end_local birth_local mtime_local size_bytes probe
+  local command_start_utc command_start_epoch_ms command_start_local media_epoch_s
+
+  command_start_utc="$start_utc"
+  command_start_epoch_ms="$start_epoch_ms"
+  command_start_local="$start_local"
+
+  if [[ -n "$override_end_utc" && -n "$override_end_epoch_ms" && -n "$override_end_local" ]]; then
+    end_utc="$override_end_utc"
+    end_epoch_ms="$override_end_epoch_ms"
+    end_local="$override_end_local"
+  else
+    end_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    end_epoch_ms="$(date +%s)000"
+    end_local="$(date +%Y-%m-%dT%H:%M:%S%z)"
+  fi
+  birth_local="$(file_birth_local "$video")"
+  mtime_local="$(file_mtime_local "$video")"
+  size_bytes="$(file_size_bytes "$video")"
+  probe="$(ffprobe_json "$video")"
+
+  if [[ -n "$birth_local" ]]; then
+    media_epoch_s="$(date -j -f '%Y-%m-%dT%H:%M:%S%z' "$birth_local" +%s 2>/dev/null || true)"
+    if [[ -n "$media_epoch_s" ]]; then
+      start_utc="$(date -u -r "$media_epoch_s" +%Y-%m-%dT%H:%M:%SZ)"
+      start_epoch_ms="${media_epoch_s}000"
+      start_local="$birth_local"
+    fi
+  fi
+
+  cat > "$meta" <<EOF
+{
+  "kind": "z2h_recording",
+  "schema_version": 1,
+  "video_path": $(json_string "$video"),
+  "metadata_path": $(json_string "$meta"),
+  "day_dir": $(json_string "$DAY_DIR"),
+  "command": "screencapture",
+  "duration_cap_seconds": $duration_cap,
+  "exit_code": $exit_code,
+  "command_started_at_utc": $(json_string "$command_start_utc"),
+  "command_started_at_unix_ms": $command_start_epoch_ms,
+  "command_started_at_local": $(json_string "$command_start_local"),
+  "started_at_utc": $(json_string "$start_utc"),
+  "started_at_unix_ms": $start_epoch_ms,
+  "started_at_local": $(json_string "$start_local"),
+  "ended_at_utc": $(json_string "$end_utc"),
+  "ended_at_unix_ms": $end_epoch_ms,
+  "ended_at_local": $(json_string "$end_local"),
+  "timezone": $(json_string "$timezone_name"),
+  "file_birth_local": $(json_string "$birth_local"),
+  "file_mtime_local": $(json_string "$mtime_local"),
+  "file_size_bytes": $size_bytes,
+  "ffprobe": $probe
+}
+EOF
+
+  printf '%s\n' "Metadata written to: $meta"
+}
+
+sync_recordings() {
+  ensure_day_dirs
+  local found=0
+  local video meta birth_local start_utc start_epoch_s start_epoch_ms start_local tz duration end_epoch_s end_epoch_ms end_utc end_local
+  tz="$(date +%Z)"
+  for video in "$DAY_DIR"/raw/*.mov; do
+    [[ -f "$video" ]] || continue
+    found=1
+    meta="$video.z2h.json"
+    birth_local="$(file_birth_local "$video")"
+    start_local="$birth_local"
+    # Convert file birth time into UTC/epoch using the system date parser.
+    start_epoch_s="$(date -j -f '%Y-%m-%dT%H:%M:%S%z' "$birth_local" +%s 2>/dev/null || date +%s)"
+    start_epoch_ms="${start_epoch_s}000"
+    start_utc="$(date -u -j -f '%Y-%m-%dT%H:%M:%S%z' "$birth_local" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    duration="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$video" 2>/dev/null || echo 0)"
+    end_epoch_ms="$(awk -v start="$start_epoch_s" -v duration="$duration" 'BEGIN { printf "%.0f", (start + duration) * 1000 }')"
+    end_epoch_s="$(awk -v ms="$end_epoch_ms" 'BEGIN { printf "%d", ms / 1000 }')"
+    end_utc="$(date -u -r "$end_epoch_s" +%Y-%m-%dT%H:%M:%SZ)"
+    end_local="$(date -r "$end_epoch_s" +%Y-%m-%dT%H:%M:%S%z)"
+
+    write_video_metadata "$video" "$meta" 0 "$start_utc" "$start_epoch_ms" "$start_local" "$tz" 0 "$end_utc" "$end_epoch_ms" "$end_local"
+  done
+  if [[ "$found" -eq 0 ]]; then
+    echo "No .mov files found in $DAY_DIR/raw" >&2
+    exit 1
+  fi
 }
 
 record_terminal() {
@@ -106,7 +254,8 @@ readable_inputs() {
   uv run "$REPO_DIR/tools/readable_inputs.py" \
     --input "$input" \
     --output "$DAY_DIR/inputs-readable.md" \
-    --tsv "$DAY_DIR/typed-fragments.tsv"
+    --tsv "$DAY_DIR/typed-fragments.tsv" \
+    --recording-metadata-glob "$DAY_DIR/raw/*.z2h.json"
 }
 
 watch_inputs() {
@@ -121,13 +270,17 @@ watch_inputs() {
     --input "$input" \
     --output "$DAY_DIR/inputs-readable.md" \
     --tsv "$DAY_DIR/typed-fragments.tsv" \
-    --watch "$seconds"
+    --watch "$seconds" \
+    --recording-metadata-glob "$DAY_DIR/raw/*.z2h.json"
 }
 
 cmd="${1:-}"
 case "$cmd" in
   start)
     start_recording
+    ;;
+  sync)
+    sync_recordings
     ;;
   terminal)
     record_terminal

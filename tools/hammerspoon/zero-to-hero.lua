@@ -33,7 +33,16 @@ local function ensureDayDir()
 end
 
 local function appendJson(path, payload)
-  payload.ts = payload.ts or os.date("!%Y-%m-%dT%H:%M:%SZ")
+  local now = hs.timer.secondsSinceEpoch()
+  local seconds = math.floor(now)
+  local millis = math.floor(((now - seconds) * 1000) + 0.5)
+  if millis >= 1000 then
+    seconds = seconds + 1
+    millis = 0
+  end
+
+  payload.ts_unix_ms = payload.ts_unix_ms or ((seconds * 1000) + millis)
+  payload.ts = payload.ts or (os.date("!%Y-%m-%dT%H:%M:%S", seconds) .. string.format(".%03dZ", millis))
   local ok, encoded = pcall(hs.json.encode, payload)
   if not ok then
     print("z2h json encode failed: " .. tostring(encoded))
@@ -84,6 +93,7 @@ local function recordInput(event)
   if not active or not dayDir then
     return false
   end
+  ensureDayDir()
 
   local eventType = event:getType()
   local payload = context()
@@ -117,6 +127,7 @@ local function recordActivity(reason)
   if not active or not dayDir then
     return
   end
+  ensureDayDir()
   local payload = context()
   payload.kind = "activity"
   payload.reason = reason or "tick"

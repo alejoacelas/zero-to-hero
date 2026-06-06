@@ -34,11 +34,31 @@ This writes:
 - `inputs-readable.md`
 - `typed-fragments.tsv`
 
+If recording sidecars exist, these files include sync offsets such as
+`screen-20260606-080135.mov +00:00:16.000`.
+
 Keep rebuilding those files while you record:
 
 ```sh
 ./bin/z2h watch-inputs 30
 ```
+
+Backfill or refresh sync metadata for videos in today’s `raw/` folder:
+
+```sh
+./bin/z2h sync
+```
+
+Each recording gets a sidecar next to the video:
+
+```text
+raw/screen-YYYYMMDD-HHMMSS.mov.z2h.json
+```
+
+The sidecar stores UTC start/end timestamps, Unix epoch timestamps, file timestamps,
+and ffprobe metadata so input/activity logs can be aligned to video time.
+New input/activity events also include `ts_unix_ms` for tighter sync than the
+human-readable ISO timestamp alone.
 
 Record a terminal-only session:
 

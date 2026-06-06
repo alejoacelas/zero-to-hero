@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import glob
 import json
-import sys
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -98,6 +98,30 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def epoch_ms(value: str) -> int:
+    return int(parse_ts(value).timestamp() * 1000)
+
+
+def row_epoch_ms(row: dict[str, Any]) -> int:
+    raw_ms = row.get("ts_unix_ms")
+    if isinstance(raw_ms, int):
+        return raw_ms
+    if isinstance(raw_ms, float):
+        return int(raw_ms)
+    if isinstance(raw_ms, str) and raw_ms.isdigit():
+        return int(raw_ms)
+    return epoch_ms(str(row.get("ts", "1970-01-01T00:00:00Z")))
+
+
+def format_offset(ms: int) -> str:
+    sign = "-" if ms < 0 else ""
+    ms = abs(ms)
+    total_seconds, millis = divmod(ms, 1000)
+    hours, rem = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as handle:
@@ -106,11 +130,68 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
+                row["_line_number"] = line_number
+                rows.append(row)
             except json.JSONDecodeError as exc:
                 raise SystemExit(f"{path}:{line_number}: invalid JSON: {exc}") from exc
-    rows.sort(key=lambda row: row.get("ts", ""))
+    rows.sort(key=lambda row: (row_epoch_ms(row), row.get("_line_number", 0)))
     return rows
+
+
+def expand_recording_metadata(explicit_paths: list[str], patterns: list[str]) -> list[str]:
+    paths = list(explicit_paths)
+    for pattern in patterns:
+        expanded = str(Path(pattern).expanduser())
+        paths.extend(glob.glob(expanded))
+    return sorted(dict.fromkeys(paths))
+
+
+def read_recording_metadata(paths: list[str]) -> list[dict[str, Any]]:
+    recordings: list[dict[str, Any]] = []
+    for raw_path in paths:
+        path = Path(raw_path).expanduser()
+        if not path.exists():
+            continue
+        with path.open("r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+        start_ms = int(meta.get("started_at_unix_ms") or 0)
+        end_ms = int(meta.get("ended_at_unix_ms") or 0)
+        if not start_ms or not end_ms:
+            continue
+        recordings.append(
+            {
+                "path": path,
+                "video_path": meta.get("video_path") or "",
+                "video_name": Path(meta.get("video_path") or path.stem).name,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "started_at_utc": meta.get("started_at_utc") or "",
+                "ended_at_utc": meta.get("ended_at_utc") or "",
+            }
+        )
+    recordings.sort(key=lambda item: item["start_ms"])
+    return recordings
+
+
+def sync_label(ts: str, recordings: list[dict[str, Any]]) -> str:
+    if not ts or not recordings:
+        return ""
+    ts_ms = epoch_ms(ts)
+    for recording in recordings:
+        if recording["start_ms"] <= ts_ms <= recording["end_ms"]:
+            return f"{recording['video_name']} +{format_offset(ts_ms - recording['start_ms'])}"
+    nearest: tuple[int, dict[str, Any], str] | None = None
+    for recording in recordings:
+        if ts_ms < recording["start_ms"]:
+            distance = recording["start_ms"] - ts_ms
+            label = f"{recording['video_name']} starts in {format_offset(distance)}"
+        else:
+            distance = ts_ms - recording["end_ms"]
+            label = f"{recording['video_name']} ended {format_offset(distance)} ago"
+        if nearest is None or distance < nearest[0]:
+            nearest = (distance, recording, label)
+    return nearest[2] if nearest else ""
 
 
 def is_plain_text(chars: str) -> bool:
@@ -305,6 +386,7 @@ def write_markdown(
     rows: list[dict[str, Any]],
     digest: dict[str, Any],
     tsv_path: Path | None,
+    recordings: list[dict[str, Any]],
 ) -> None:
     event_counter: Counter[str] = digest["event_counter"]
     bursts: list[TypingBurst] = digest["bursts"]
@@ -323,11 +405,36 @@ def write_markdown(
         f"Time span: `{first_ts}` to `{last_ts}`",
         f"Events: `{len(rows)}`",
         "",
-        "## Event Counts",
+        "## Recording Sync",
         "",
-        "| Type | Count |",
-        "|---|---:|",
     ]
+
+    if recordings:
+        lines.extend(["| Video | Start UTC | End UTC |", "|---|---|---|"])
+        for recording in recordings:
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        markdown_escape(recording["video_name"]),
+                        markdown_escape(recording["started_at_utc"]),
+                        markdown_escape(recording["ended_at_utc"]),
+                    ]
+                )
+                + " |"
+            )
+    else:
+        lines.append("No recording metadata sidecars were provided.")
+
+    lines.extend(
+        [
+            "",
+            "## Event Counts",
+            "",
+            "| Type | Count |",
+            "|---|---:|",
+        ]
+    )
 
     for event_type, count in event_counter.most_common():
         lines.append(f"| {markdown_escape(event_type)} | {count} |")
@@ -339,8 +446,8 @@ def write_markdown(
             "",
             "These are reconstructed from individual key events. Backspaces are applied to the final text.",
             "",
-            "| Start | End | App | Window | Final Text | Raw Keys | Edits |",
-            "|---|---|---|---|---|---:|---|",
+            "| Start | End | Sync | App | Window | Final Text | Raw Keys | Edits |",
+            "|---|---|---|---|---|---|---:|---|",
         ]
     )
 
@@ -360,6 +467,7 @@ def write_markdown(
                 [
                     markdown_escape(burst.start_ts),
                     markdown_escape(burst.end_ts),
+                    markdown_escape(sync_label(burst.start_ts, recordings)),
                     markdown_escape(burst.app),
                     markdown_escape(burst.window_summary),
                     f"`{markdown_escape(display_text(burst.text))}`",
@@ -426,14 +534,33 @@ def write_markdown(
 
 
 def write_tsv(output: Path, bursts: list[TypingBurst]) -> None:
+    write_tsv_with_recordings(output, bursts, [])
+
+
+def write_tsv_with_recordings(output: Path, bursts: list[TypingBurst], recordings: list[dict[str, Any]]) -> None:
     with output.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
-        writer.writerow(["start", "end", "app", "window", "text", "raw_keys", "backspaces", "enters", "tabs", "secure_events"])
+        writer.writerow(
+            [
+                "start",
+                "end",
+                "sync",
+                "app",
+                "window",
+                "text",
+                "raw_keys",
+                "backspaces",
+                "enters",
+                "tabs",
+                "secure_events",
+            ]
+        )
         for burst in bursts:
             writer.writerow(
                 [
                     burst.start_ts,
                     burst.end_ts,
+                    sync_label(burst.start_ts, recordings),
                     burst.app,
                     burst.window_summary,
                     burst.text,
@@ -453,6 +580,8 @@ def process_once(args: argparse.Namespace) -> None:
 
     rows = read_jsonl(source)
     digest = build_digest(rows, args.max_gap)
+    metadata_paths = expand_recording_metadata(args.recording_metadata, args.recording_metadata_glob)
+    recordings = read_recording_metadata(metadata_paths)
 
     output = Path(args.output).expanduser() if args.output else source.with_name("inputs-readable.md")
     tsv_path = Path(args.tsv).expanduser() if args.tsv else source.with_name("typed-fragments.tsv")
@@ -460,8 +589,8 @@ def process_once(args: argparse.Namespace) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     tsv_path.parent.mkdir(parents=True, exist_ok=True)
 
-    write_tsv(tsv_path, digest["bursts"])
-    write_markdown(output, source, rows, digest, tsv_path)
+    write_tsv_with_recordings(tsv_path, digest["bursts"], recordings)
+    write_markdown(output, source, rows, digest, tsv_path, recordings)
 
     if not args.quiet:
         print(f"Wrote {output}")
@@ -476,6 +605,8 @@ def main() -> None:
     parser.add_argument("--output", "-o", help="Markdown output path")
     parser.add_argument("--tsv", help="TSV output path")
     parser.add_argument("--max-gap", type=float, default=2.0, help="Seconds between typed keys before starting a new burst")
+    parser.add_argument("--recording-metadata", action="append", default=[], help="Path to a .z2h.json recording sidecar")
+    parser.add_argument("--recording-metadata-glob", action="append", default=[], help="Glob for .z2h.json recording sidecars")
     parser.add_argument("--watch", type=float, default=0, help="Re-process every N seconds")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
