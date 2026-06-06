@@ -45,6 +45,8 @@ cd ~/code/zero-to-hero
 
 After granting macOS permissions, reopen Hammerspoon and the terminal app if
 macOS asks for it. Open a new terminal so zsh command hooks are loaded.
+On a fresh machine, `./bin/z2h doctor --smoke-recording` can additionally write
+and delete a one-second recording to verify native video/audio capture.
 
 Detailed human setup instructions live in `docs/fresh-mac-setup.md`.
 

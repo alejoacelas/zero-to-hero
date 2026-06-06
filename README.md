@@ -81,9 +81,15 @@ reports/capture-report.md
 - required commands exist,
 - helper apps are installed,
 - Hammerspoon is loaded,
-- macOS permissions look usable,
+- macOS permissions look usable, including Screen Recording, Microphone,
+  Accessibility, and Hammerspoon input capture,
 - logs are fresh,
 - disk space is enough.
+
+On a fresh Mac, `./bin/z2h doctor --open-permissions` opens the relevant
+Privacy & Security panes. `./bin/z2h doctor --smoke-recording` can additionally
+write and delete a one-second test recording to verify the native recorder and
+audio stream end to end.
 
 `capture-report.md` checks the day folder after recording:
 

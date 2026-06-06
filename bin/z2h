@@ -13,6 +13,7 @@ usage() {
 Usage:
   z2h bootstrap         Install capture dependencies and local hooks
   z2h doctor            Check capture dependencies, permissions, freshness, disk
+                         Pass --open-permissions or --smoke-recording for setup
   z2h permissions       Open macOS Privacy & Security panes used by capture
   z2h session [T] [S]   Run doctor, browser watcher, and segmented recording
   z2h record-segments [T] [S]

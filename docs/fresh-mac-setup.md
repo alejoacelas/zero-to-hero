@@ -60,6 +60,23 @@ After granting permissions, quit and reopen Hammerspoon and the terminal app if 
 ./bin/z2h doctor
 ```
 
+The doctor checks more than the existence of tools. On macOS it verifies:
+
+- which app is responsible for the terminal-side permissions,
+- Screen Recording with both the system preflight API and a tiny real capture probe,
+- Microphone authorization through AVFoundation,
+- Accessibility for the terminal process,
+- Hammerspoon Accessibility and Input Monitoring by starting a temporary event tap.
+
+For a fresh Mac, you can also run an opt-in audio/video probe:
+
+```sh
+./bin/z2h doctor --smoke-recording
+```
+
+That writes and deletes a one-second temporary recording, then checks whether
+the file has an audio stream when `ffprobe` is available.
+
 The report is written to:
 
 ```text

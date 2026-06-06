@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
@@ -45,12 +46,36 @@ def run(cmd: list[str], timeout: float = 10) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
 
+def is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
 def iso_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def status_icon(status: str) -> str:
     return {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "INFO"}.get(status, status.upper())
+
+
+def responsible_app_label() -> str:
+    term_program = os.environ.get("TERM_PROGRAM") or ""
+    bundle_id = os.environ.get("__CFBundleIdentifier") or ""
+    if term_program and bundle_id:
+        return f"{term_program} ({bundle_id})"
+    if term_program:
+        return term_program
+    if bundle_id:
+        return bundle_id
+    return "the terminal app running z2h"
+
+
+def responsible_app_check() -> Check:
+    detail = (
+        f"macOS permissions for z2h are usually granted to {responsible_app_label()}; "
+        "Hammerspoon needs its own Accessibility/Input Monitoring grants"
+    )
+    return Check("responsible app for permissions", "info", detail)
 
 
 def command_check(name: str, critical: bool = False) -> Check:
@@ -143,6 +168,24 @@ def hammerspoon_accessibility() -> Check:
     return Check("Hammerspoon Accessibility", "fail", err or out or "not granted", True)
 
 
+def hammerspoon_input_monitoring() -> Check:
+    if not shutil.which("hs"):
+        return Check("Hammerspoon Input Monitoring", "fail", "hs CLI not found", True)
+    script = (
+        "local tap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function() return false end); "
+        "tap:start(); local ok = tap:isEnabled(); tap:stop(); return tostring(ok)"
+    )
+    code, out, err = run(["hs", "-c", script])
+    if code == 0 and out == "true":
+        return Check("Hammerspoon Input Monitoring", "pass", "event tap can start")
+    return Check(
+        "Hammerspoon Input Monitoring",
+        "fail",
+        err or out or "event tap could not start; grant Hammerspoon Input Monitoring",
+        True,
+    )
+
+
 def hammerspoon_secure_input() -> Check:
     if not shutil.which("hs"):
         return Check("Secure Input", "warn", "hs CLI not found")
@@ -152,6 +195,173 @@ def hammerspoon_secure_input() -> Check:
     if code == 0 and out == "true":
         return Check("Secure Input", "warn", "active; key characters may be hidden until disabled")
     return Check("Secure Input", "warn", err or out or "unknown")
+
+
+def framework_bool(framework: str, symbol: str) -> bool | None:
+    try:
+        lib = ctypes.cdll.LoadLibrary(f"/System/Library/Frameworks/{framework}.framework/{framework}")
+        func = getattr(lib, symbol)
+        func.restype = ctypes.c_bool
+        return bool(func())
+    except (AttributeError, OSError):
+        return None
+
+
+def screen_recording_preflight() -> bool | None:
+    if not is_macos():
+        return None
+    return framework_bool("CoreGraphics", "CGPreflightScreenCaptureAccess")
+
+
+def screen_recording_capture_probe(day_dir: Path) -> tuple[bool, str]:
+    probe_dir = day_dir / "reports"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    probe = probe_dir / "z2h-screen-probe.tmp.png"
+    try:
+        if probe.exists():
+            probe.unlink()
+        code, out, err = run(
+            ["/usr/sbin/screencapture", "-x", "-R0,0,1,1", str(probe)],
+            timeout=8,
+        )
+        if code == 0 and probe.exists() and probe.stat().st_size > 0:
+            return True, "1x1 screencapture probe succeeded"
+        detail = err or out or f"screencapture exited {code}"
+        return False, detail
+    finally:
+        try:
+            probe.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def screen_recording_check(day_dir: Path) -> Check:
+    if not is_macos():
+        return Check("Screen Recording permission", "info", "not checked on this platform")
+    preflight = screen_recording_preflight()
+    probe_ok, probe_detail = screen_recording_capture_probe(day_dir)
+    if preflight is True and probe_ok:
+        return Check("Screen Recording permission", "pass", f"preflight granted; {probe_detail}", True)
+    if probe_ok:
+        return Check(
+            "Screen Recording permission",
+            "pass",
+            f"real capture works; preflight={preflight} (macOS TCC preflight can be stale)",
+            True,
+        )
+    return Check(
+        "Screen Recording permission",
+        "fail",
+        f"{probe_detail}; grant {responsible_app_label()} in Screen & System Audio Recording",
+        True,
+    )
+
+
+def current_process_accessibility() -> Check:
+    if not is_macos():
+        return Check("current process Accessibility", "info", "not checked on this platform")
+    trusted = framework_bool("ApplicationServices", "AXIsProcessTrusted")
+    if trusted is True:
+        return Check("current process Accessibility", "pass", f"{responsible_app_label()} appears trusted")
+    if trusted is False:
+        return Check(
+            "current process Accessibility",
+            "warn",
+            f"grant {responsible_app_label()} in Accessibility if browser automation or System Events fail",
+        )
+    return Check("current process Accessibility", "warn", "could not query AXIsProcessTrusted")
+
+
+MIC_STATUS_LABELS = {
+    "0": "not determined",
+    "1": "restricted",
+    "2": "denied",
+    "3": "authorized",
+}
+
+
+def microphone_permission_check() -> Check:
+    if not is_macos():
+        return Check("Microphone permission", "info", "not checked on this platform")
+    if not shutil.which("swift"):
+        return Check("Microphone permission", "warn", "swift not found; cannot query AVFoundation status")
+    code, out, err = run(
+        [
+            "swift",
+            "-e",
+            "import AVFoundation; print(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)",
+        ],
+        timeout=60,
+    )
+    if code != 0:
+        return Check("Microphone permission", "warn", err or out or "AVFoundation status query failed")
+    status = out.strip()
+    label = MIC_STATUS_LABELS.get(status, f"unknown ({status})")
+    if status == "3":
+        return Check("Microphone permission", "pass", f"AVFoundation status: {label}", True)
+    if status == "0":
+        return Check(
+            "Microphone permission",
+            "warn",
+            f"AVFoundation status: {label}; run a smoke recording and grant {responsible_app_label()} when prompted",
+            True,
+        )
+    return Check(
+        "Microphone permission",
+        "fail",
+        f"AVFoundation status: {label}; grant {responsible_app_label()} in Microphone",
+        True,
+    )
+
+
+def smoke_recording_check(day_dir: Path) -> Check:
+    if not is_macos():
+        return Check("screencapture audio/video smoke", "info", "not checked on this platform")
+    probe_dir = day_dir / "reports"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    probe = probe_dir / "z2h-recording-smoke.tmp.mov"
+    try:
+        if probe.exists():
+            probe.unlink()
+        code, out, err = run(
+            ["/usr/sbin/screencapture", "-V1", "-g", "-k", "-x", str(probe)],
+            timeout=15,
+        )
+        if code != 0 or not probe.exists() or probe.stat().st_size == 0:
+            detail = err or out or f"screencapture exited {code}"
+            return Check("screencapture audio/video smoke", "fail", detail, True)
+
+        if shutil.which("ffprobe"):
+            probe_code, probe_out, probe_err = run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a",
+                    "-show_entries",
+                    "stream=index",
+                    "-of",
+                    "csv=p=0",
+                    str(probe),
+                ],
+                timeout=10,
+            )
+            if probe_code == 0 and probe_out.strip():
+                return Check("screencapture audio/video smoke", "pass", "1s temp recording has an audio stream", True)
+            return Check(
+                "screencapture audio/video smoke",
+                "warn",
+                probe_err or "1s temp recording succeeded but ffprobe found no audio stream",
+                True,
+            )
+
+        return Check("screencapture audio/video smoke", "pass", "1s temp recording succeeded", True)
+    finally:
+        try:
+            probe.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def browser_probe(repo_dir: Path, day_dir: Path) -> Check:
@@ -196,8 +406,9 @@ def writable_check(path: Path) -> Check:
         return Check("day folder writable", "fail", f"{path}: {exc}", True)
 
 
-def collect_checks(repo_dir: Path, day_dir: Path) -> list[Check]:
+def collect_checks(repo_dir: Path, day_dir: Path, smoke_recording: bool = False) -> list[Check]:
     checks: list[Check] = [
+        responsible_app_check(),
         writable_check(day_dir),
         disk_check(day_dir),
     ]
@@ -210,6 +421,7 @@ def collect_checks(repo_dir: Path, day_dir: Path) -> list[Check]:
         ("asciinema", False),
         ("osascript", True),
         ("screencapture", True),
+        ("swift", False),
         ("hs", True),
         ("brew", False),
     ]:
@@ -225,15 +437,21 @@ def collect_checks(repo_dir: Path, day_dir: Path) -> list[Check]:
 
     checks.extend(
         [
+            screen_recording_check(day_dir),
+            microphone_permission_check(),
+            current_process_accessibility(),
             hammerspoon_init_check(repo_dir),
             shell_hook_check(repo_dir),
             hammerspoon_accessibility(),
+            hammerspoon_input_monitoring(),
             hammerspoon_secure_input(),
             freshness_check(day_dir / "activity.jsonl", "activity logger freshness", 30),
             freshness_check(day_dir / "inputs.jsonl", "input logger freshness", 300),
             browser_probe(repo_dir, day_dir),
         ]
     )
+    if smoke_recording:
+        checks.append(smoke_recording_check(day_dir))
     return checks
 
 
@@ -271,11 +489,16 @@ def main() -> None:
     parser.add_argument("--report", required=True)
     parser.add_argument("--fail-critical", action="store_true")
     parser.add_argument("--open-permissions", action="store_true")
+    parser.add_argument(
+        "--smoke-recording",
+        action="store_true",
+        help="write and delete a 1-second temp recording to verify screencapture video/audio",
+    )
     args = parser.parse_args()
 
     repo_dir = Path(args.repo_dir).expanduser().resolve()
     day_dir = Path(args.day_dir).expanduser()
-    checks = collect_checks(repo_dir, day_dir)
+    checks = collect_checks(repo_dir, day_dir, args.smoke_recording)
     write_report(Path(args.report).expanduser(), checks)
     print_report(checks)
     print(f"Report written to: {Path(args.report).expanduser()}")
