@@ -17,7 +17,7 @@ ScreenPipe's OCR, transcription, indexing, API, or database layers.
 - Surface which terminal/bundle is responsible for the terminal-side TCC grants.
 - Verify Hammerspoon input capture by starting an event tap, not only checking
   that Hammerspoon is installed.
-- Keep an opt-in end-to-end smoke probe for native audio/video recording.
+- Keep an end-to-end smoke probe for native audio/video recording.
 
 ## Zero To Hero Changes
 
@@ -28,8 +28,10 @@ ScreenPipe's OCR, transcription, indexing, API, or database layers.
   - current process Accessibility via `AXIsProcessTrusted`,
   - Hammerspoon Accessibility,
   - Hammerspoon Input Monitoring via a temporary event tap.
-- `./bin/z2h doctor --smoke-recording` writes and deletes a one-second
-  temporary `.mov`, then checks for an audio stream when `ffprobe` is present.
+- `./bin/z2h doctor` writes and deletes a one-second temporary `.mov`, then
+  checks for an audio stream when `ffprobe` is present.
+- `./bin/z2h doctor --skip-smoke-recording` keeps a non-recording health-check
+  path available when needed.
 - Fresh Mac docs and agent runbooks now mention the new checks.
 
 ## Validation
@@ -47,6 +49,6 @@ current-process Accessibility, Hammerspoon Accessibility, and Hammerspoon Input
 Monitoring checks on this machine. It still warned about low disk space and no
 visible supported browser tabs.
 
-The optional `--smoke-recording` probe was not run during implementation because
-it intentionally captures one second of screen/audio, even though it deletes the
-temporary file afterward.
+The smoke probe was made part of the default doctor because fresh-machine setup
+should verify the actual native screen/audio recorder before a real session
+starts.

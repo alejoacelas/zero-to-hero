@@ -67,15 +67,15 @@ The doctor checks more than the existence of tools. On macOS it verifies:
 - Microphone authorization through AVFoundation,
 - Accessibility for the terminal process,
 - Hammerspoon Accessibility and Input Monitoring by starting a temporary event tap.
+- Native audio/video recording by writing and deleting a one-second temporary
+  `.mov`, then checking whether the file has an audio stream when `ffprobe` is
+  available.
 
-For a fresh Mac, you can also run an opt-in audio/video probe:
+If you need a non-recording health check, skip only that final smoke probe:
 
 ```sh
-./bin/z2h doctor --smoke-recording
+./bin/z2h doctor --skip-smoke-recording
 ```
-
-That writes and deletes a one-second temporary recording, then checks whether
-the file has an audio stream when `ffprobe` is available.
 
 The report is written to:
 

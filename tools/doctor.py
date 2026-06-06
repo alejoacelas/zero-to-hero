@@ -303,7 +303,7 @@ def microphone_permission_check() -> Check:
         return Check(
             "Microphone permission",
             "warn",
-            f"AVFoundation status: {label}; run a smoke recording and grant {responsible_app_label()} when prompted",
+            f"AVFoundation status: {label}; grant {responsible_app_label()} when the smoke recording prompts",
             True,
         )
     return Check(
@@ -406,7 +406,7 @@ def writable_check(path: Path) -> Check:
         return Check("day folder writable", "fail", f"{path}: {exc}", True)
 
 
-def collect_checks(repo_dir: Path, day_dir: Path, smoke_recording: bool = False) -> list[Check]:
+def collect_checks(repo_dir: Path, day_dir: Path, smoke_recording: bool = True) -> list[Check]:
     checks: list[Check] = [
         responsible_app_check(),
         writable_check(day_dir),
@@ -489,16 +489,18 @@ def main() -> None:
     parser.add_argument("--report", required=True)
     parser.add_argument("--fail-critical", action="store_true")
     parser.add_argument("--open-permissions", action="store_true")
-    parser.add_argument(
-        "--smoke-recording",
+    smoke_group = parser.add_mutually_exclusive_group()
+    smoke_group.add_argument("--smoke-recording", action="store_true", help=argparse.SUPPRESS)
+    smoke_group.add_argument(
+        "--skip-smoke-recording",
         action="store_true",
-        help="write and delete a 1-second temp recording to verify screencapture video/audio",
+        help="skip the default 1-second temp recording used to verify screencapture video/audio",
     )
     args = parser.parse_args()
 
     repo_dir = Path(args.repo_dir).expanduser().resolve()
     day_dir = Path(args.day_dir).expanduser()
-    checks = collect_checks(repo_dir, day_dir, args.smoke_recording)
+    checks = collect_checks(repo_dir, day_dir, not args.skip_smoke_recording)
     write_report(Path(args.report).expanduser(), checks)
     print_report(checks)
     print(f"Report written to: {Path(args.report).expanduser()}")

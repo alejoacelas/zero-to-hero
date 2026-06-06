@@ -87,9 +87,10 @@ reports/capture-report.md
 - disk space is enough.
 
 On a fresh Mac, `./bin/z2h doctor --open-permissions` opens the relevant
-Privacy & Security panes. `./bin/z2h doctor --smoke-recording` can additionally
-write and delete a one-second test recording to verify the native recorder and
-audio stream end to end.
+Privacy & Security panes. The doctor writes and deletes a one-second test
+recording by default to verify the native recorder and audio stream end to end;
+use `./bin/z2h doctor --skip-smoke-recording` only when you need a non-recording
+health check.
 
 `capture-report.md` checks the day folder after recording:
 
