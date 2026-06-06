@@ -2,6 +2,14 @@
 
 Local starter kit for recording the “Zero to Hero: Becoming an AI Power User” daily workflow.
 
+## Project Intent
+
+Zero to Hero is a daily public learning series about becoming an AI power user
+from a fresh Mac setup onward. The goal is to document the real workflow, publish
+safe short highlights, keep redacted source recordings where appropriate, and
+build a dependency trail so viewers can start from day zero and try one practical
+AI workflow at a time.
+
 ## Quick Start
 
 Install/open the helper apps, then start a native macOS recording:
