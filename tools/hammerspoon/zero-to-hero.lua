@@ -15,6 +15,7 @@ local inputTap = nil
 local activityTimer = nil
 local menu = nil
 local doctorTask = nil
+local doctorTimeoutTimer = nil
 local doctorStatus = nil
 local doctorSummary = nil
 local refreshMenu = nil
@@ -147,6 +148,14 @@ local function recordActivity(reason)
   appendJson(dayDir .. "/activity.jsonl", payload)
 end
 
+local function recordDoctorStatus(event, extra)
+  ensureDayDir()
+  local payload = extra or {}
+  payload.kind = "doctor_status"
+  payload.event = event
+  appendJson(dayDir .. "/reports/doctor-status.jsonl", payload)
+end
+
 local function truncate(value, maxLength)
   value = tostring(value or "")
   if #value <= maxLength then
@@ -178,7 +187,8 @@ local function wrapLine(line, maxLength)
     if cut < math.floor(maxLength * 0.55) then
       cut = maxLength
     end
-    table.insert(wrapped, remaining:sub(1, cut):gsub("%s+$", ""))
+    local part = remaining:sub(1, cut):gsub("%s+$", "")
+    table.insert(wrapped, part)
     remaining = remaining:sub(cut + 1):gsub("^%s+", "")
   end
   if #remaining > 0 then
@@ -198,27 +208,7 @@ local function wrappedAlertText(lines)
   return table.concat(wrapped, "\n")
 end
 
-local function parseDoctorOutput(exitCode, stdout, stderr)
-  local text = table.concat({ stderr or "", stdout or "" }, "\n")
-  local failures = {}
-  local warnings = {}
-
-  for line in text:gmatch("[^\r\n]+") do
-    local status, check, detail = line:match("^(%u+)%s+([^:]+):%s*(.*)$")
-    if status == "FAIL" then
-      table.insert(failures, truncate(check .. ": " .. detail, 120))
-    elseif status == "WARN" then
-      table.insert(warnings, truncate(check .. ": " .. detail, 120))
-    end
-  end
-
-  local status = "PASS"
-  if #failures > 0 or exitCode ~= 0 then
-    status = "FAIL"
-  elseif #warnings > 0 then
-    status = "WARN"
-  end
-
+local function buildDoctorSummary(status, failures, warnings)
   local lines = { "Z2H doctor " .. status }
   table.insert(lines, string.format("%d fail, %d warn", #failures, #warnings))
 
@@ -240,22 +230,118 @@ local function parseDoctorOutput(exitCode, stdout, stderr)
   }
 end
 
+local function statusFromChecks(exitCode, failures, warnings)
+  if #failures > 0 or exitCode ~= 0 then
+    return "FAIL"
+  end
+  if #warnings > 0 then
+    return "WARN"
+  end
+  return "PASS"
+end
+
+local function setDoctorSummary(summary)
+  doctorSummary = summary
+  doctorStatus = summary and summary.status or nil
+end
+
+local function parseDoctorOutput(exitCode, stdout, stderr)
+  local text = table.concat({ stderr or "", stdout or "" }, "\n")
+  local failures = {}
+  local warnings = {}
+
+  for line in text:gmatch("[^\r\n]+") do
+    local status, check, detail = line:match("^(%u+)%s+([^:]+):%s*(.*)$")
+    if status == "FAIL" then
+      table.insert(failures, truncate(check .. ": " .. detail, 120))
+    elseif status == "WARN" then
+      table.insert(warnings, truncate(check .. ": " .. detail, 120))
+    end
+  end
+
+  return buildDoctorSummary(statusFromChecks(exitCode, failures, warnings), failures, warnings)
+end
+
+local function parseDoctorReport()
+  ensureDayDir()
+  local path = dayDir .. "/reports/doctor-report.md"
+  local file = io.open(path, "r")
+  if not file then
+    return nil
+  end
+
+  local failures = {}
+  local warnings = {}
+  for line in file:lines() do
+    local status, check, detail = line:match("^|%s*(%u+)%s*|%s*([^|]-)%s*|%s*(.-)%s*|%s*$")
+    if status == "FAIL" then
+      table.insert(failures, truncate(check .. ": " .. detail, 120))
+    elseif status == "WARN" then
+      table.insert(warnings, truncate(check .. ": " .. detail, 120))
+    end
+  end
+  file:close()
+
+  return buildDoctorSummary(statusFromChecks(0, failures, warnings), failures, warnings)
+end
+
+local function stopDoctorTimeout()
+  if doctorTimeoutTimer then
+    doctorTimeoutTimer:stop()
+    doctorTimeoutTimer = nil
+  end
+end
+
+local function doctorTimeoutSummary()
+  if doctorSummary then
+    return {
+      status = doctorSummary.status,
+      text = doctorSummary.text .. "\nRefresh timed out after 45s.",
+      tooltip = doctorSummary.tooltip .. " (refresh timed out)",
+    }
+  end
+  return {
+    status = "FAIL",
+    text = "Z2H doctor FAIL\nRefresh timed out after 45s.",
+    tooltip = "Doctor FAIL: refresh timed out",
+  }
+end
+
 local function runDoctorStatus()
   ensureDayDir()
+  recordDoctorStatus("requested", {
+    has_task = doctorTask ~= nil,
+    cached_status = doctorSummary and doctorSummary.status or nil,
+  })
 
   if doctorTask then
-    showAlert("Z2H doctor already running", 3)
+    recordDoctorStatus("already_running")
+    if doctorSummary then
+      showAlert(doctorSummary.text, 8)
+    else
+      showAlert("Z2H doctor already running", 3)
+    end
     return
   end
 
-  doctorStatus = "CHECK"
-  doctorSummary = {
-    status = "CHECK",
-    text = "Z2H doctor checking...",
-    tooltip = "Doctor check is running",
-  }
+  local cached = doctorSummary or parseDoctorReport()
+  if cached then
+    setDoctorSummary(cached)
+    recordDoctorStatus("cached", {
+      status = cached.status,
+    })
+    showAlert(cached.text, 8)
+  else
+    doctorStatus = "CHECK"
+    doctorSummary = {
+      status = "CHECK",
+      text = "Z2H doctor checking...",
+      tooltip = "Doctor check is running",
+    }
+    recordDoctorStatus("no_cache")
+    showAlert("Z2H doctor checking...", 3)
+  end
   refreshMenu()
-  showAlert("Z2H doctor checking...", 3)
 
   local args = {
     "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
@@ -266,22 +352,56 @@ local function runDoctorStatus()
   }
 
   doctorTask = hs.task.new("/usr/bin/env", function(exitCode, stdout, stderr)
+    stopDoctorTimeout()
     doctorTask = nil
-    doctorSummary = parseDoctorOutput(exitCode, stdout, stderr)
-    doctorStatus = doctorSummary.status
+    setDoctorSummary(parseDoctorOutput(exitCode, stdout, stderr))
+    recordDoctorStatus("finished", {
+      exit_code = exitCode,
+      status = doctorSummary.status,
+      stdout_bytes = #(stdout or ""),
+      stderr_bytes = #(stderr or ""),
+    })
     refreshMenu()
     showAlert(doctorSummary.text, 12)
   end, args)
 
   if doctorTask then
-    doctorTask:start()
+    local started = doctorTask:start()
+    recordDoctorStatus("task_start", {
+      started = tostring(started),
+    })
+    if started == false or started == nil then
+      doctorTask = nil
+      setDoctorSummary({
+        status = "FAIL",
+        text = "Z2H doctor FAIL\nCould not start doctor process.",
+        tooltip = "Doctor FAIL: process start failed",
+      })
+      recordDoctorStatus("task_start_failed")
+      refreshMenu()
+      showAlert(doctorSummary.text, 8)
+      return
+    end
+    doctorTimeoutTimer = hs.timer.doAfter(45, function()
+      if not doctorTask then
+        return
+      end
+      doctorTask:terminate()
+      doctorTask = nil
+      setDoctorSummary(doctorTimeoutSummary())
+      recordDoctorStatus("timeout", {
+        status = doctorSummary.status,
+      })
+      refreshMenu()
+      showAlert(doctorSummary.text, 8)
+    end)
   else
-    doctorStatus = "FAIL"
-    doctorSummary = {
+    setDoctorSummary({
       status = "FAIL",
       text = "Z2H doctor FAIL\nCould not start doctor task.",
       tooltip = "Doctor FAIL: could not start task",
-    }
+    })
+    recordDoctorStatus("task_create_failed")
     refreshMenu()
     showAlert(doctorSummary.text, 8)
   end
@@ -297,7 +417,7 @@ refreshMenu = function()
 
   local title = "Z2H"
   if active then
-    if doctorStatus == "CHECK" then
+    if doctorTask and (not doctorStatus or doctorStatus == "CHECK") then
       title = "Z2H CHECK"
     elseif doctorStatus == "FAIL" then
       title = "Z2H FAIL"
@@ -311,6 +431,9 @@ refreshMenu = function()
   local tooltip = active and "Zero to Hero capture logger is recording local input/activity" or "Zero to Hero capture logger is stopped"
   if doctorSummary and doctorSummary.tooltip then
     tooltip = tooltip .. "\n" .. doctorSummary.tooltip
+  end
+  if doctorTask then
+    tooltip = tooltip .. "\nRefreshing doctor status..."
   end
 
   menu:setTitle(title)
@@ -327,7 +450,7 @@ refreshMenu = function()
       end,
     },
     {
-      title = doctorTask and "Doctor status: running..." or "Run doctor status",
+      title = doctorTask and "Show last doctor status" or "Show and refresh doctor status",
       fn = function()
         runDoctorStatus()
       end,
@@ -391,6 +514,11 @@ function M.start()
 end
 
 function M.stop()
+  stopDoctorTimeout()
+  if doctorTask then
+    doctorTask:terminate()
+    doctorTask = nil
+  end
   if inputTap then
     inputTap:stop()
     inputTap = nil
@@ -407,6 +535,7 @@ function M.stop()
   end
   active = false
   doctorStatus = nil
+  doctorSummary = nil
   refreshMenu()
   showAlert("Z2H local logger off", 4)
 end
