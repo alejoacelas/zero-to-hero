@@ -9,8 +9,6 @@ local HOME = os.getenv("HOME")
 local BASE_DIR = os.getenv("Z2H_BASE_DIR") or (HOME .. "/Movies/zero-to-hero")
 local MODULE_PATH = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
 local REPO_DIR = MODULE_PATH:match("^(.*)/tools/hammerspoon/zero%-to%-hero%.lua$") or (HOME .. "/code/zero-to-hero")
-local DOCTOR_ALERT_SECONDS = 30
-local DOCTOR_CHECK_ALERT_SECONDS = 5
 local DOCTOR_TIMEOUT_SECONDS = 45
 local active = false
 local dayDir = nil
@@ -21,6 +19,7 @@ local doctorTask = nil
 local doctorTimeoutTimer = nil
 local doctorStatus = nil
 local doctorSummary = nil
+local doctorWindow = nil
 local refreshMenu = nil
 
 local eventTypes = hs.eventtap.event.types
@@ -46,6 +45,45 @@ end
 
 local function showAlert(message, seconds)
   hs.alert.show(message, nil, nil, seconds or 5)
+end
+
+local function escapeHtml(value)
+  local text = tostring(value or "")
+  local replacements = {
+    ["&"] = "&amp;",
+    ["<"] = "&lt;",
+    [">"] = "&gt;",
+    ['"'] = "&quot;",
+    ["'"] = "&#39;",
+  }
+  return (text:gsub("[&<>'\"]", replacements))
+end
+
+local function doctorWindowIsOpen()
+  if not doctorWindow then
+    return false
+  end
+
+  local ok = pcall(function()
+    doctorWindow:frame()
+  end)
+  if not ok then
+    doctorWindow = nil
+    return false
+  end
+  return true
+end
+
+local function closeDoctorWindow()
+  if not doctorWindowIsOpen() then
+    return
+  end
+
+  local window = doctorWindow
+  doctorWindow = nil
+  pcall(function()
+    window:delete()
+  end)
 end
 
 local function appendJson(path, payload)
@@ -211,6 +249,118 @@ local function wrappedAlertText(lines)
   return table.concat(wrapped, "\n")
 end
 
+local function doctorWindowFrame()
+  local screen = hs.screen.mainScreen()
+  local screenFrame = screen and screen:frame() or { x = 0, y = 0, w = 1280, h = 800 }
+  local width = math.min(620, math.max(360, screenFrame.w - 64))
+  local height = math.min(520, math.max(280, screenFrame.h - 110))
+  local x = screenFrame.x + screenFrame.w - width - 24
+  local y = screenFrame.y + 44
+
+  if x < screenFrame.x + 16 then
+    x = screenFrame.x + 16
+  end
+  if y + height > screenFrame.y + screenFrame.h - 16 then
+    y = math.max(screenFrame.y + 16, screenFrame.y + screenFrame.h - height - 16)
+  end
+
+  return { x = x, y = y, w = width, h = height }
+end
+
+local function doctorWindowHtml(summary, refreshing)
+  local status = summary and summary.status or "CHECK"
+  local text = summary and summary.text or "Z2H doctor checking..."
+  local statusClass = ({
+    PASS = "pass",
+    WARN = "warn",
+    FAIL = "fail",
+    CHECK = "check",
+  })[status] or "check"
+  local refreshText = refreshing and "Refreshing doctor status..." or "Latest doctor status"
+
+  return table.concat({
+    "<!doctype html>",
+    "<html>",
+    "<head>",
+    '<meta charset="utf-8">',
+    "<style>",
+    ":root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; }",
+    "body { margin: 0; background: #f6f7f8; color: #202124; }",
+    ".wrap { box-sizing: border-box; height: 100vh; padding: 18px 20px; }",
+    ".head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }",
+    ".title { font-size: 17px; font-weight: 650; }",
+    ".badge { border-radius: 999px; color: #fff; font-size: 12px; font-weight: 750; letter-spacing: 0; padding: 4px 9px; }",
+    ".pass { background: #16833a; } .warn { background: #a35b00; } .fail { background: #b42318; } .check { background: #3451b2; }",
+    ".sub { color: #5f6368; font-size: 12px; margin: -4px 0 12px; }",
+    "pre { box-sizing: border-box; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: calc(100vh - 88px); overflow: auto; padding: 13px 14px; border: 1px solid #d7dce2; border-radius: 8px; background: #fff; color: #202124; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }",
+    "@media (prefers-color-scheme: dark) { body { background: #1e2024; color: #f1f3f4; } .sub { color: #bdc1c6; } pre { background: #15171a; color: #f1f3f4; border-color: #3c4043; } }",
+    "</style>",
+    "</head>",
+    "<body>",
+    '<div class="wrap">',
+    '<div class="head"><div class="title">Z2H Doctor</div><div class="badge ' .. statusClass .. '">' .. escapeHtml(status) .. "</div></div>",
+    '<div class="sub">' .. escapeHtml(refreshText) .. "</div>",
+    "<pre>" .. escapeHtml(text) .. "</pre>",
+    "</div>",
+    "</body>",
+    "</html>",
+  }, "\n")
+end
+
+local function showDoctorWindow(summary, refreshing)
+  summary = summary or {
+    status = "CHECK",
+    text = "Z2H doctor checking...",
+    tooltip = "Doctor check is running",
+  }
+
+  if not doctorWindowIsOpen() then
+    local ok, window = pcall(function()
+      local newWindow = hs.webview.new(doctorWindowFrame())
+      if newWindow then
+        newWindow:windowStyle({ "titled", "closable", "utility", "resizable" })
+        newWindow:deleteOnClose(true)
+        newWindow:closeOnEscape(true)
+        newWindow:level(hs.drawing.windowLevels.floating)
+        newWindow:windowCallback(function(action)
+          if action == "closing" then
+            doctorWindow = nil
+          end
+        end)
+      end
+      return newWindow
+    end)
+    doctorWindow = ok and window or nil
+  end
+
+  if not doctorWindow then
+    recordDoctorStatus("window_create_failed", {
+      status = summary.status,
+    })
+    showAlert(summary.text or "Z2H doctor status unavailable", 5)
+    return
+  end
+
+  local ok = pcall(function()
+    doctorWindow:frame(doctorWindowFrame())
+    doctorWindow:windowTitle("Z2H doctor " .. (summary.status or "CHECK"))
+    doctorWindow:html(doctorWindowHtml(summary, refreshing))
+    doctorWindow:show()
+  end)
+  if ok then
+    recordDoctorStatus("window_shown", {
+      status = summary.status,
+      refreshing = refreshing,
+    })
+  else
+    doctorWindow = nil
+    recordDoctorStatus("window_failed", {
+      status = summary.status,
+    })
+    showAlert(summary.text or "Z2H doctor status unavailable", 5)
+  end
+end
+
 local function buildDoctorSummary(status, failures, warnings)
   local lines = { "Z2H doctor " .. status }
   table.insert(lines, string.format("%d fail, %d warn", #failures, #warnings))
@@ -320,9 +470,13 @@ local function runDoctorStatus()
   if doctorTask then
     recordDoctorStatus("already_running")
     if doctorSummary then
-      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
+      showDoctorWindow(doctorSummary, true)
     else
-      showAlert("Z2H doctor already running", DOCTOR_CHECK_ALERT_SECONDS)
+      showDoctorWindow({
+        status = "CHECK",
+        text = "Z2H doctor already running",
+        tooltip = "Doctor check is already running",
+      }, true)
     end
     return
   end
@@ -333,7 +487,7 @@ local function runDoctorStatus()
     recordDoctorStatus("cached", {
       status = cached.status,
     })
-    showAlert(cached.text, DOCTOR_ALERT_SECONDS)
+    showDoctorWindow(cached, true)
   else
     doctorStatus = "CHECK"
     doctorSummary = {
@@ -342,7 +496,7 @@ local function runDoctorStatus()
       tooltip = "Doctor check is running",
     }
     recordDoctorStatus("no_cache")
-    showAlert("Z2H doctor checking...", DOCTOR_CHECK_ALERT_SECONDS)
+    showDoctorWindow(doctorSummary, true)
   end
   refreshMenu()
 
@@ -365,7 +519,7 @@ local function runDoctorStatus()
       stderr_bytes = #(stderr or ""),
     })
     refreshMenu()
-    showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
+    showDoctorWindow(doctorSummary, false)
   end, args)
 
   if doctorTask then
@@ -382,7 +536,7 @@ local function runDoctorStatus()
       })
       recordDoctorStatus("task_start_failed")
       refreshMenu()
-      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
+      showDoctorWindow(doctorSummary, false)
       return
     end
     doctorTimeoutTimer = hs.timer.doAfter(DOCTOR_TIMEOUT_SECONDS, function()
@@ -396,7 +550,7 @@ local function runDoctorStatus()
         status = doctorSummary.status,
       })
       refreshMenu()
-      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
+      showDoctorWindow(doctorSummary, false)
     end)
   else
     setDoctorSummary({
@@ -406,7 +560,7 @@ local function runDoctorStatus()
     })
     recordDoctorStatus("task_create_failed")
     refreshMenu()
-    showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
+    showDoctorWindow(doctorSummary, false)
   end
 end
 
@@ -518,6 +672,7 @@ end
 
 function M.stop()
   stopDoctorTimeout()
+  closeDoctorWindow()
   if doctorTask then
     doctorTask:terminate()
     doctorTask = nil
