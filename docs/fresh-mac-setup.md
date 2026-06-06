@@ -1,0 +1,130 @@
+# Fresh Mac Setup
+
+This is the recording-side setup only. It captures screen segments, input/activity logs, browser URL timeline, and terminal command logs. OCR, transcription, indexing, and editing come later.
+
+## 1. Install Command Line Tools
+
+```sh
+xcode-select --install
+```
+
+## 2. Install Homebrew
+
+If `brew --version` works, skip this.
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Follow Homebrew's final shell setup instructions, then open a new terminal.
+
+## 3. Clone The Repo
+
+```sh
+mkdir -p ~/code
+git clone <repo-url> ~/code/zero-to-hero
+cd ~/code/zero-to-hero
+```
+
+## 4. Bootstrap Capture Tools
+
+```sh
+./bin/z2h bootstrap
+```
+
+This installs the Brewfile tools, installs the Hammerspoon loader, installs zsh command logging hooks, opens Hammerspoon/KeyCastr, and creates the capture folders.
+
+Open a new terminal after bootstrap so zsh command logging is active.
+
+## 5. Grant macOS Permissions
+
+```sh
+./bin/z2h doctor --open-permissions
+```
+
+In System Settings, allow the relevant apps for:
+
+- Screen Recording: Terminal or Superconductor, Hammerspoon, OBS if used.
+- Accessibility: Hammerspoon, Terminal or Superconductor.
+- Input Monitoring: Hammerspoon.
+- Microphone: Terminal or Superconductor, OBS if used.
+- Automation: Terminal or Superconductor controlling Google Chrome and System Events.
+
+macOS permissions are per app. If you run `z2h` from a different terminal app later, that app may need permission too.
+
+After granting permissions, quit and reopen Hammerspoon and the terminal app if macOS asks for it.
+
+## 6. Run Doctor Until It Is Clean Enough
+
+```sh
+./bin/z2h doctor
+```
+
+The report is written to:
+
+```text
+~/Movies/zero-to-hero/day-YYYY-MM-DD/reports/doctor-report.md
+```
+
+Warnings are acceptable when they describe optional tools or stale logs before a session. Critical failures mean capture is not reliable enough yet.
+
+## 7. Smoke Test Capture
+
+Run a short segmented session:
+
+```sh
+Z2H_RECORD_SECONDS=20 Z2H_SEGMENT_SECONDS=10 ./bin/z2h session
+```
+
+During the recording:
+
+1. Open Chrome to a unique page or search for a unique nonce.
+2. Type a unique phrase, for example `z2h-smoke-20260606`.
+3. Run one command in a new terminal, for example `echo z2h-smoke-20260606`.
+
+After the session exits, check:
+
+```sh
+./bin/z2h status
+./bin/z2h report
+./bin/z2h inputs
+```
+
+Expected files:
+
+```text
+~/Movies/zero-to-hero/day-YYYY-MM-DD/raw/*.mov
+~/Movies/zero-to-hero/day-YYYY-MM-DD/raw/*.z2h.json
+~/Movies/zero-to-hero/day-YYYY-MM-DD/browser/url-timeline.jsonl
+~/Movies/zero-to-hero/day-YYYY-MM-DD/terminal/commands.jsonl
+~/Movies/zero-to-hero/day-YYYY-MM-DD/inputs.jsonl
+~/Movies/zero-to-hero/day-YYYY-MM-DD/activity.jsonl
+~/Movies/zero-to-hero/day-YYYY-MM-DD/reports/capture-report.md
+```
+
+Search for the smoke phrase:
+
+```sh
+rg "z2h-smoke" ~/Movies/zero-to-hero/day-$(date +%F)
+```
+
+## 8. Start A Real Session
+
+```sh
+./bin/z2h session
+```
+
+Defaults:
+
+- Total cap: 8 hours.
+- Segment length: 15 minutes.
+- Browser URL polling: every 2 seconds.
+
+Useful overrides:
+
+```sh
+Z2H_RECORD_SECONDS=14400 Z2H_SEGMENT_SECONDS=600 ./bin/z2h session
+Z2H_BROWSER_INTERVAL=5 ./bin/z2h session
+```
+
+Stop with `Ctrl-C` in the terminal running the session. The cleanup path stops the browser watcher, refreshes video sidecars, rebuilds readable inputs when possible, and writes `capture-report.md`.

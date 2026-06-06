@@ -12,7 +12,38 @@ AI workflow at a time.
 
 ## Quick Start
 
-Install/open the helper apps, then start a native macOS recording:
+On a fresh Mac, follow [docs/fresh-mac-setup.md](docs/fresh-mac-setup.md).
+
+For a prepared Mac, run the capture doctor:
+
+```sh
+./bin/z2h doctor
+```
+
+Start the zero-friction capture session:
+
+```sh
+./bin/z2h session
+```
+
+This runs the doctor, starts the browser URL watcher, records screen video in
+segments, and writes a capture report when the session ends.
+
+Defaults:
+
+- Total cap: 8 hours.
+- Segment length: 15 minutes.
+- Browser URL polling: every 2 seconds.
+
+Override the duration or segment size:
+
+```sh
+Z2H_RECORD_SECONDS=1800 Z2H_SEGMENT_SECONDS=300 ./bin/z2h session
+```
+
+Stop with `Ctrl-C` in the terminal running the session.
+
+If you only want one native macOS recording file:
 
 ```sh
 ./bin/z2h start
@@ -29,6 +60,12 @@ Open today’s capture folder:
 
 ```sh
 ./bin/z2h folder
+```
+
+Write a capture-stream health report:
+
+```sh
+./bin/z2h report
 ```
 
 Turn raw input logs into something readable:
@@ -74,6 +111,14 @@ Record a terminal-only session:
 ./bin/z2h terminal
 ```
 
+Install or repair local capture hooks:
+
+```sh
+./bin/z2h bootstrap
+./bin/z2h install-hammerspoon
+./bin/z2h install-shell-hooks
+```
+
 ## What Gets Captured
 
 Daily files are written under:
@@ -84,11 +129,15 @@ Daily files are written under:
 
 The starter kit creates:
 
-- `raw/*.mov` from native macOS screen recording
+- `raw/*.mov` from native macOS screen recording segments
+- `raw/*.z2h.json` sidecars for video sync metadata
+- `browser/url-timeline.jsonl` from browser URL polling
+- `terminal/commands.jsonl` from zsh command hooks
 - `terminal/*.cast` from asciinema
 - `inputs.jsonl` from Hammerspoon local input logging
 - `activity.jsonl` from Hammerspoon app/window logging
 - `markers.jsonl` when you hit the marker hotkey
+- `reports/doctor-report.md` and `reports/capture-report.md`
 
 ## Hotkeys
 
