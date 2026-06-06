@@ -9,6 +9,9 @@ local HOME = os.getenv("HOME")
 local BASE_DIR = os.getenv("Z2H_BASE_DIR") or (HOME .. "/Movies/zero-to-hero")
 local MODULE_PATH = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
 local REPO_DIR = MODULE_PATH:match("^(.*)/tools/hammerspoon/zero%-to%-hero%.lua$") or (HOME .. "/code/zero-to-hero")
+local DOCTOR_ALERT_SECONDS = 30
+local DOCTOR_CHECK_ALERT_SECONDS = 5
+local DOCTOR_TIMEOUT_SECONDS = 45
 local active = false
 local dayDir = nil
 local inputTap = nil
@@ -317,9 +320,9 @@ local function runDoctorStatus()
   if doctorTask then
     recordDoctorStatus("already_running")
     if doctorSummary then
-      showAlert(doctorSummary.text, 8)
+      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
     else
-      showAlert("Z2H doctor already running", 3)
+      showAlert("Z2H doctor already running", DOCTOR_CHECK_ALERT_SECONDS)
     end
     return
   end
@@ -330,7 +333,7 @@ local function runDoctorStatus()
     recordDoctorStatus("cached", {
       status = cached.status,
     })
-    showAlert(cached.text, 8)
+    showAlert(cached.text, DOCTOR_ALERT_SECONDS)
   else
     doctorStatus = "CHECK"
     doctorSummary = {
@@ -339,7 +342,7 @@ local function runDoctorStatus()
       tooltip = "Doctor check is running",
     }
     recordDoctorStatus("no_cache")
-    showAlert("Z2H doctor checking...", 3)
+    showAlert("Z2H doctor checking...", DOCTOR_CHECK_ALERT_SECONDS)
   end
   refreshMenu()
 
@@ -362,7 +365,7 @@ local function runDoctorStatus()
       stderr_bytes = #(stderr or ""),
     })
     refreshMenu()
-    showAlert(doctorSummary.text, 12)
+    showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
   end, args)
 
   if doctorTask then
@@ -379,10 +382,10 @@ local function runDoctorStatus()
       })
       recordDoctorStatus("task_start_failed")
       refreshMenu()
-      showAlert(doctorSummary.text, 8)
+      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
       return
     end
-    doctorTimeoutTimer = hs.timer.doAfter(45, function()
+    doctorTimeoutTimer = hs.timer.doAfter(DOCTOR_TIMEOUT_SECONDS, function()
       if not doctorTask then
         return
       end
@@ -393,7 +396,7 @@ local function runDoctorStatus()
         status = doctorSummary.status,
       })
       refreshMenu()
-      showAlert(doctorSummary.text, 8)
+      showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
     end)
   else
     setDoctorSummary({
@@ -403,7 +406,7 @@ local function runDoctorStatus()
     })
     recordDoctorStatus("task_create_failed")
     refreshMenu()
-    showAlert(doctorSummary.text, 8)
+    showAlert(doctorSummary.text, DOCTOR_ALERT_SECONDS)
   end
 end
 
