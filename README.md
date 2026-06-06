@@ -23,6 +23,23 @@ Open today’s capture folder:
 ./bin/z2h folder
 ```
 
+Turn raw input logs into something readable:
+
+```sh
+./bin/z2h inputs
+```
+
+This writes:
+
+- `inputs-readable.md`
+- `typed-fragments.tsv`
+
+Keep rebuilding those files while you record:
+
+```sh
+./bin/z2h watch-inputs 30
+```
+
 Record a terminal-only session:
 
 ```sh

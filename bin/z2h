@@ -4,12 +4,16 @@ set -euo pipefail
 BASE_DIR="${Z2H_BASE_DIR:-$HOME/Movies/zero-to-hero}"
 TODAY="$(date +%Y-%m-%d)"
 DAY_DIR="${Z2H_DAY_DIR:-$BASE_DIR/day-$TODAY}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 usage() {
   cat <<'EOF'
 Usage:
   z2h start             Start native macOS screen recording into today's folder
   z2h terminal          Record a terminal session with asciinema
+  z2h inputs            Convert inputs.jsonl into readable Markdown/TSV
+  z2h watch-inputs [N]  Rebuild readable inputs every N seconds (default: 30)
   z2h folder            Open today's capture folder
   z2h status            Show today's capture files
   z2h extract-audio IN  Extract WAV audio from a video into transcript/
@@ -92,6 +96,34 @@ extract_audio() {
   echo "Audio written to: $out"
 }
 
+readable_inputs() {
+  ensure_day_dirs
+  local input="${1:-$DAY_DIR/inputs.jsonl}"
+  if [[ ! -f "$input" ]]; then
+    echo "Input log does not exist: $input" >&2
+    exit 1
+  fi
+  uv run "$REPO_DIR/tools/readable_inputs.py" \
+    --input "$input" \
+    --output "$DAY_DIR/inputs-readable.md" \
+    --tsv "$DAY_DIR/typed-fragments.tsv"
+}
+
+watch_inputs() {
+  ensure_day_dirs
+  local seconds="${1:-30}"
+  local input="$DAY_DIR/inputs.jsonl"
+  if [[ ! -f "$input" ]]; then
+    echo "Input log does not exist yet: $input" >&2
+    exit 1
+  fi
+  uv run "$REPO_DIR/tools/readable_inputs.py" \
+    --input "$input" \
+    --output "$DAY_DIR/inputs-readable.md" \
+    --tsv "$DAY_DIR/typed-fragments.tsv" \
+    --watch "$seconds"
+}
+
 cmd="${1:-}"
 case "$cmd" in
   start)
@@ -99,6 +131,14 @@ case "$cmd" in
     ;;
   terminal)
     record_terminal
+    ;;
+  inputs)
+    shift
+    readable_inputs "$@"
+    ;;
+  watch-inputs)
+    shift
+    watch_inputs "$@"
     ;;
   folder)
     open_folder
