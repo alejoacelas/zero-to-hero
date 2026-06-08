@@ -379,6 +379,27 @@ def browser_probe(repo_dir: Path, day_dir: Path) -> Check:
     return Check("browser URL capture", "warn", stderr or stdout or "browser probe failed")
 
 
+def chrome_action_probe(repo_dir: Path, day_dir: Path) -> Check:
+    out = day_dir / "browser" / "actions.jsonl"
+    code, stdout, stderr = run(
+        [sys.executable, str(repo_dir / "tools" / "chrome_actions.py"), "--output", str(out), "--once"],
+        timeout=20,
+    )
+    detail = stderr or stdout
+    if code == 0:
+        return Check("Chrome website action capture", "pass", stdout or f"wrote {out}")
+    if code == 3:
+        return Check("Chrome website action capture", "warn", detail or "open Google Chrome to a normal website tab")
+    if code == 4:
+        return Check(
+            "Chrome website action capture",
+            "warn",
+            detail
+            or "Chrome blocked JavaScript from Apple Events; enable View > Developer > Allow JavaScript from Apple Events",
+        )
+    return Check("Chrome website action capture", "warn", detail or "Chrome action probe failed")
+
+
 def shell_hook_check(repo_dir: Path) -> Check:
     zshrc = Path.home() / ".zshrc"
     hook = str(repo_dir / "tools" / "zsh" / "z2h-hooks.zsh")
@@ -448,6 +469,7 @@ def collect_checks(repo_dir: Path, day_dir: Path, smoke_recording: bool = True) 
             freshness_check(day_dir / "activity.jsonl", "activity logger freshness", 30),
             freshness_check(day_dir / "inputs.jsonl", "input logger freshness", 300),
             browser_probe(repo_dir, day_dir),
+            chrome_action_probe(repo_dir, day_dir),
         ]
     )
     if smoke_recording:
@@ -477,6 +499,50 @@ def print_report(checks: Iterable[Check]) -> None:
         print(f"{status_icon(check.status):4} {check.name}: {check.detail}")
 
 
+def plural(count: int, singular: str) -> str:
+    if count == 1:
+        return f"1 {singular}"
+    return f"{count} {singular}s"
+
+
+def terminal_detail(check: Check) -> str:
+    detail = check.detail
+    if "not found on PATH" in detail:
+        return "Not available in this terminal. Run ./bin/z2h bootstrap, then open a new terminal."
+    if "no timestamped rows found at" in detail:
+        return "No recent log rows yet. Start the helper or run a short session, then check again."
+    if "stale; last row" in detail:
+        return detail.replace("stale; ", "Last activity is old: ")
+    if check.name == "Chrome website action capture" and "Allow JavaScript from Apple Events" in detail:
+        return "In Chrome, turn on View > Developer > Allow JavaScript from Apple Events."
+    if check.name == "browser URL capture" and "No supported browser tabs" in detail:
+        return "Open Google Chrome to a normal tab before a smoke test."
+    if "AVFoundation status:" in detail:
+        return detail.replace("AVFoundation status: ", "Microphone access is ")
+    if "AXIsProcessTrusted" in detail:
+        return "macOS did not confirm Accessibility access for this terminal."
+    return detail
+
+
+def print_issue_summary(checks: Iterable[Check], report_path: Path) -> None:
+    checks = list(checks)
+    failures = [check for check in checks if check.status == "fail"]
+    warnings = [check for check in checks if check.status == "warn"]
+    issues = failures + warnings
+
+    if not issues:
+        print("Z2H doctor: no warnings or failures.")
+        print(f"Full details: {report_path}")
+        return
+
+    print(f"Z2H doctor: {plural(len(failures), 'failure')}, {plural(len(warnings), 'warning')} to review.")
+    print(f"Full details: {report_path}")
+    print("")
+    for check in issues:
+        required = " (required)" if check.critical and check.status == "fail" else ""
+        print(f"{status_icon(check.status)} {check.name}{required}: {terminal_detail(check)}")
+
+
 def open_permissions() -> None:
     for pane in PERMISSION_PANES:
         subprocess.run(["open", pane], check=False)
@@ -489,6 +555,7 @@ def main() -> None:
     parser.add_argument("--report", required=True)
     parser.add_argument("--fail-critical", action="store_true")
     parser.add_argument("--open-permissions", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help="print every check, including passing checks")
     smoke_group = parser.add_mutually_exclusive_group()
     smoke_group.add_argument("--smoke-recording", action="store_true", help=argparse.SUPPRESS)
     smoke_group.add_argument(
@@ -500,19 +567,21 @@ def main() -> None:
 
     repo_dir = Path(args.repo_dir).expanduser().resolve()
     day_dir = Path(args.day_dir).expanduser()
+    report_path = Path(args.report).expanduser().resolve()
     checks = collect_checks(repo_dir, day_dir, not args.skip_smoke_recording)
-    write_report(Path(args.report).expanduser(), checks)
-    print_report(checks)
-    print(f"Report written to: {Path(args.report).expanduser()}")
+    write_report(report_path, checks)
+    if args.verbose:
+        print_report(checks)
+        print(f"Full details: {report_path}")
+    else:
+        print_issue_summary(checks, report_path)
 
     if args.open_permissions:
         open_permissions()
 
     failed_critical = [check for check in checks if check.critical and check.status == "fail"]
     if failed_critical and args.fail_critical:
-        print("Critical capture checks failed:", file=sys.stderr)
-        for check in failed_critical:
-            print(f"- {check.name}: {check.detail}", file=sys.stderr)
+        print("A required check failed, so the capture session did not start.", file=sys.stderr)
         raise SystemExit(1)
 
 

@@ -32,7 +32,7 @@ cd ~/code/zero-to-hero
 ./bin/z2h bootstrap
 ```
 
-This installs the Brewfile tools, installs the Hammerspoon loader, installs zsh command logging hooks, opens Hammerspoon/KeyCastr, and creates the capture folders.
+This installs the Brewfile tools, installs the Hammerspoon loader, installs zsh command logging hooks, opens Hammerspoon, and creates the capture folders. KeyCastr is still installed, but it only opens automatically when `Z2H_OPEN_KEYCASTR=1`.
 
 Open a new terminal after bootstrap so zsh command logging is active.
 
@@ -54,10 +54,18 @@ macOS permissions are per app. If you run `z2h` from a different terminal app la
 
 After granting permissions, quit and reopen Hammerspoon and the terminal app if macOS asks for it.
 
+For Chrome website action capture, open Google Chrome and enable `View > Developer > Allow JavaScript from Apple Events`. This lets the terminal-side recorder inject a small listener into normal website tabs so clicks, inputs, submits, scrolls, and replay-oriented selectors can be written to `browser/actions.jsonl`.
+
 ## 6. Run Doctor Until It Is Clean Enough
 
 ```sh
 ./bin/z2h doctor
+```
+
+By default the terminal only prints failures and warnings, plus the full path to `doctor-report.md`. Use this when you want every passing check too:
+
+```sh
+./bin/z2h doctor --verbose
 ```
 
 The doctor checks more than the existence of tools. On macOS it verifies:
@@ -113,6 +121,7 @@ Expected files:
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/raw/*.mov
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/raw/*.z2h.json
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/browser/url-timeline.jsonl
+~/Movies/zero-to-hero/day-YYYY-MM-DD/browser/actions.jsonl
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/terminal/commands.jsonl
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/inputs.jsonl
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/activity.jsonl
@@ -142,6 +151,21 @@ Useful overrides:
 ```sh
 Z2H_RECORD_SECONDS=14400 Z2H_SEGMENT_SECONDS=600 ./bin/z2h session
 Z2H_BROWSER_INTERVAL=5 ./bin/z2h session
+Z2H_CHROME_ACTION_INTERVAL=2 ./bin/z2h session
 ```
 
-Stop with `Ctrl-C` in the terminal running the session. The cleanup path stops the browser watcher, refreshes video sidecars, rebuilds readable inputs when possible, and writes `capture-report.md`.
+Stop with `Ctrl-C` in the terminal running the session. The cleanup path stops the browser URL and Chrome action watchers, refreshes video sidecars, rebuilds readable inputs when possible, and writes `capture-report.md`.
+
+## 9. Optional Login Startup
+
+Install a user LaunchAgent that opens a new Terminal window and runs `./bin/z2h session` at the next macOS login:
+
+```sh
+./bin/z2h install-login-terminal
+```
+
+The command prints the full path to the installed LaunchAgent. To start the same Terminal command immediately without waiting for login:
+
+```sh
+./bin/z2h launch-terminal-session
+```

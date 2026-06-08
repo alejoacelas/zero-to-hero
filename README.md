@@ -46,8 +46,9 @@ That sample shows a short screen recording lined up with input/activity logs. Th
 | Readable typing bursts | `tools/readable_inputs.py` | `is this key stroke being captured? how?` |
 | Active app/window | Hammerspoon timer | `app: "Google Chrome"`, `window: "New Tab - Google Chrome"` |
 | Browser URL timeline | AppleScript browser poller | `browser: "Google Chrome"`, `url: "chrome://newtab/"` |
+| Chrome website actions | AppleScript-injected page recorder | `event_type: "click"`, `target.selector: "button[name=\"save\"]"` |
 | Terminal commands | zsh `preexec`/`precmd` hooks | `command: "echo z2h-hook-smoke-20260606"`, `status: 0` |
-| Visual keystroke overlay | KeyCastr | keys appear in the screen recording |
+| Visual keystroke overlay | KeyCastr, optional | keys appear in the screen recording when `Z2H_OPEN_KEYCASTR=1` |
 | Capture health | `z2h doctor` and `z2h report` | checks tools, permissions, fresh logs, disk, and stream gaps |
 
 OBS is installed as an optional recorder for future all-day/multitrack setups. The current default path uses native macOS screen-recording segments because it is simple and scriptable.
@@ -62,6 +63,7 @@ The structured logs make later indexing possible:
 - input logs tell us what was typed,
 - app/window logs tell us where attention was,
 - browser logs recover URLs that may not be visible later,
+- Chrome website action logs capture replay-oriented click/input/submit/scroll events from normal website tabs,
 - terminal logs preserve commands and exit codes,
 - capture reports tell us whether a session is complete enough to trust.
 
@@ -86,6 +88,8 @@ reports/capture-report.md
 - logs are fresh,
 - disk space is enough.
 
+The terminal output only shows failures and warnings by default, plus the full path to `doctor-report.md`. Use `./bin/z2h doctor --verbose` when you want every passing check printed in the terminal too.
+
 On a fresh Mac, `./bin/z2h doctor --open-permissions` opens the relevant
 Privacy & Security panes. The doctor writes and deletes a one-second test
 recording by default to verify the native recorder and audio stream end to end;
@@ -107,6 +111,20 @@ The main recording command is:
 ./bin/z2h session
 ```
 
-It runs the doctor, starts browser URL capture, records screen segments, syncs metadata, rebuilds readable inputs, and writes the capture report.
+It runs the doctor, starts browser URL capture, starts Chrome website action capture, records screen segments, syncs metadata, rebuilds readable inputs, and writes the capture report.
+
+Chrome website action capture writes to:
+
+```text
+~/Movies/zero-to-hero/day-YYYY-MM-DD/browser/actions.jsonl
+```
+
+It uses the normal Google Chrome app. In Chrome, enable `View > Developer > Allow JavaScript from Apple Events`; the doctor will warn when that bridge is unavailable.
+
+To make macOS open Terminal and start the capture command on the next login:
+
+```sh
+./bin/z2h install-login-terminal
+```
 
 Setup instructions and agent runbooks live in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md), not here.

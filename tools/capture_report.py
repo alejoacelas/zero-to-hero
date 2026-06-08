@@ -121,6 +121,24 @@ def browser_summary(day_dir: Path) -> StreamSummary:
     return StreamSummary("browser URL timeline", len(rows), min(timestamps) if timestamps else None, max(timestamps) if timestamps else None, detail)
 
 
+def chrome_action_summary(day_dir: Path) -> StreamSummary:
+    rows = read_jsonl(day_dir / "browser" / "actions.jsonl")
+    timestamps = [ts for row in rows if (ts := parse_ts(row)) is not None]
+    actions = [row for row in rows if row.get("kind") == "browser_action"]
+    event_types = sorted({str(row.get("event_type")) for row in actions if row.get("event_type")})
+    if event_types:
+        detail = f"{len(actions)} action rows; events: {', '.join(event_types[:8])}"
+    else:
+        detail = "0 action rows"
+    return StreamSummary(
+        "Chrome website actions",
+        len(rows),
+        min(timestamps) if timestamps else None,
+        max(timestamps) if timestamps else None,
+        detail,
+    )
+
+
 def warnings(summaries: list[StreamSummary]) -> list[str]:
     out: list[str] = []
     by_name = {summary.name: summary for summary in summaries}
@@ -138,7 +156,7 @@ def warnings(summaries: list[StreamSummary]) -> list[str]:
     return out
 
 
-def write_markdown(path: Path, day_dir: Path, summaries: list[StreamSummary]) -> None:
+def write_markdown(path: Path, day_dir: Path, summaries: list[StreamSummary]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Capture Report",
@@ -170,6 +188,16 @@ def write_markdown(path: Path, day_dir: Path, summaries: list[StreamSummary]) ->
     else:
         lines.append("- No obvious capture-stream gaps detected.")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return found_warnings
+
+
+def print_terminal_summary(path: Path, found_warnings: list[str]) -> None:
+    print(f"Capture report: {path}")
+    if not found_warnings:
+        print("Capture report: no obvious stream gaps.")
+        return
+    for warning in found_warnings:
+        print(f"WARN {warning}")
 
 
 def main() -> None:
@@ -184,12 +212,13 @@ def main() -> None:
         summarize_jsonl("activity log", day_dir / "activity.jsonl"),
         summarize_jsonl("input log", day_dir / "inputs.jsonl"),
         browser_summary(day_dir),
+        chrome_action_summary(day_dir),
         command_summary(day_dir),
         summarize_jsonl("markers", day_dir / "markers.jsonl"),
     ]
-    output = Path(args.output).expanduser()
-    write_markdown(output, day_dir, summaries)
-    print(f"Wrote {output}")
+    output = Path(args.output).expanduser().resolve()
+    found_warnings = write_markdown(output, day_dir, summaries)
+    print_terminal_summary(output, found_warnings)
 
 
 if __name__ == "__main__":

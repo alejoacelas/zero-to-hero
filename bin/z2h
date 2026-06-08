@@ -7,6 +7,7 @@ DAY_DIR="${Z2H_DAY_DIR:-$BASE_DIR/day-$TODAY}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 Z2H_SESSION_BROWSER_PID=""
+Z2H_SESSION_CHROME_ACTIONS_PID=""
 
 usage() {
   cat <<'EOF'
@@ -15,13 +16,19 @@ Usage:
   z2h doctor            Check capture dependencies, permissions, freshness, disk
                          Pass --open-permissions or --skip-smoke-recording
   z2h permissions       Open macOS Privacy & Security panes used by capture
-  z2h session [T] [S]   Run doctor, browser watcher, and segmented recording
+  z2h session [T] [S]   Run doctor, browser/action watchers, and recording
   z2h record-segments [T] [S]
                          Record screen in S-second chunks for T seconds
   z2h start             Start native macOS screen recording into today's folder
   z2h sync              Build sync metadata for recordings in today's raw folder
   z2h browser-watch [N] Record browser URL timeline every N seconds
+  z2h chrome-actions [N]
+                         Record Google Chrome website actions every N seconds
   z2h report            Write capture-stream health report
+  z2h launch-terminal-session
+                         Open Terminal and run ./bin/z2h session
+  z2h install-login-terminal
+                         Open a Terminal capture session at macOS login
   z2h install-hammerspoon
                          Install the Hammerspoon logger loader
   z2h install-shell-hooks
@@ -39,6 +46,9 @@ Environment:
   Z2H_RECORD_SECONDS    Default: 28800 (8 hours)
   Z2H_SEGMENT_SECONDS   Default: 900 (15 minutes)
   Z2H_BROWSER_INTERVAL  Default: 2
+  Z2H_CHROME_ACTION_INTERVAL
+                         Default: 1
+  Z2H_OPEN_KEYCASTR     Set to 1 to open KeyCastr with capture helpers
 EOF
 }
 
@@ -48,7 +58,9 @@ ensure_day_dirs() {
 
 open_capture_helpers() {
   open -a Hammerspoon >/dev/null 2>&1 || true
-  open -a KeyCastr >/dev/null 2>&1 || true
+  if [[ "${Z2H_OPEN_KEYCASTR:-0}" == "1" ]]; then
+    open -a KeyCastr >/dev/null 2>&1 || true
+  fi
 }
 
 install_hammerspoon() {
@@ -142,11 +154,84 @@ browser_watch() {
     --watch
 }
 
+chrome_actions_watch() {
+  ensure_day_dirs
+  local interval="${1:-${Z2H_CHROME_ACTION_INTERVAL:-1}}"
+  uv run "$REPO_DIR/tools/chrome_actions.py" \
+    --output "$DAY_DIR/browser/actions.jsonl" \
+    --interval "$interval" \
+    --watch
+}
+
 capture_report() {
   ensure_day_dirs
   uv run "$REPO_DIR/tools/capture_report.py" \
     --day-dir "$DAY_DIR" \
     --output "$DAY_DIR/reports/capture-report.md"
+}
+
+applescript_literal() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//$'\n'/ }"
+  printf '"%s"' "$value"
+}
+
+launch_terminal_session() {
+  ensure_day_dirs
+  local repo_command
+  repo_command="cd $(printf '%q' "$REPO_DIR") && ./bin/z2h session"
+  local command="${Z2H_TERMINAL_COMMAND:-$repo_command}"
+  local escaped
+  escaped="$(applescript_literal "$command")"
+  osascript <<EOF
+tell application "Terminal"
+  activate
+  do script $escaped
+end tell
+EOF
+  echo "Opened Terminal command: $command"
+}
+
+install_login_terminal() {
+  local support_dir="$HOME/Library/Application Support/ZeroToHero"
+  local launcher="$support_dir/start-terminal-session.sh"
+  local plist="$HOME/Library/LaunchAgents/com.zero-to-hero.capture-terminal.plist"
+  mkdir -p "$support_dir" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+
+  cat > "$launcher" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$REPO_DIR/bin/z2h" launch-terminal-session
+EOF
+  chmod +x "$launcher"
+
+  cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zero-to-hero.capture-terminal</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$launcher</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>$HOME/Library/Logs/zero-to-hero-login.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>$HOME/Library/Logs/zero-to-hero-login.err.log</string>
+</dict>
+</plist>
+EOF
+
+  echo "Installed login Terminal launcher:"
+  echo "  $plist"
+  echo "It will open Terminal and run ./bin/z2h session at the next macOS login."
+  echo "Start it now with: ./bin/z2h launch-terminal-session"
 }
 
 start_recording() {
@@ -165,7 +250,7 @@ start_recording() {
   echo "Recording to: $out"
   echo "Duration cap: $seconds seconds"
   echo "Stop recording with Command-Control-Escape or the macOS menu-bar stop button."
-  echo "Opening KeyCastr and Hammerspoon first so keystrokes/activity are captured."
+  echo "Opening Hammerspoon first so input/activity logs are captured."
 
   set +e
   /usr/sbin/screencapture -V "$seconds" -g -k "$out"
@@ -359,6 +444,13 @@ capture_session() {
   local total_seconds="${1:-${Z2H_RECORD_SECONDS:-28800}}"
   local segment_seconds="${2:-${Z2H_SEGMENT_SECONDS:-900}}"
   local browser_interval="${Z2H_BROWSER_INTERVAL:-2}"
+  local chrome_action_interval="${Z2H_CHROME_ACTION_INTERVAL:-1}"
+  local browser_log="$DAY_DIR/browser/url-watcher.log"
+  local chrome_actions_log="$DAY_DIR/browser/actions-watcher.log"
+
+  echo "Day folder: $DAY_DIR"
+  echo "Doctor report: $DAY_DIR/reports/doctor-report.md"
+  echo "Capture report after stop: $DAY_DIR/reports/capture-report.md"
 
   echo "Running capture doctor..."
   run_doctor --fail-critical
@@ -367,9 +459,19 @@ capture_session() {
   uv run "$REPO_DIR/tools/browser_timeline.py" \
     --output "$DAY_DIR/browser/url-timeline.jsonl" \
     --interval "$browser_interval" \
-    --watch &
+    --watch > "$browser_log" 2>&1 &
   Z2H_SESSION_BROWSER_PID="$!"
   echo "$Z2H_SESSION_BROWSER_PID" > "$DAY_DIR/browser/url-watcher.pid"
+  echo "Browser URL timeline: $DAY_DIR/browser/url-timeline.jsonl"
+
+  echo "Starting Chrome website action watcher..."
+  uv run "$REPO_DIR/tools/chrome_actions.py" \
+    --output "$DAY_DIR/browser/actions.jsonl" \
+    --interval "$chrome_action_interval" \
+    --watch > "$chrome_actions_log" 2>&1 &
+  Z2H_SESSION_CHROME_ACTIONS_PID="$!"
+  echo "$Z2H_SESSION_CHROME_ACTIONS_PID" > "$DAY_DIR/browser/actions-watcher.pid"
+  echo "Chrome website actions: $DAY_DIR/browser/actions.jsonl"
 
   cleanup() {
     trap - EXIT INT TERM
@@ -377,12 +479,15 @@ capture_session() {
       kill "$Z2H_SESSION_BROWSER_PID" >/dev/null 2>&1 || true
       wait "$Z2H_SESSION_BROWSER_PID" >/dev/null 2>&1 || true
     fi
+    if [[ -n "${Z2H_SESSION_CHROME_ACTIONS_PID:-}" ]] && kill -0 "$Z2H_SESSION_CHROME_ACTIONS_PID" >/dev/null 2>&1; then
+      kill "$Z2H_SESSION_CHROME_ACTIONS_PID" >/dev/null 2>&1 || true
+      wait "$Z2H_SESSION_CHROME_ACTIONS_PID" >/dev/null 2>&1 || true
+    fi
     sync_recordings >/dev/null 2>&1 || true
     if [[ -f "$DAY_DIR/inputs.jsonl" ]]; then
       readable_inputs >/dev/null 2>&1 || true
     fi
-    capture_report >/dev/null 2>&1 || true
-    echo "Capture report: $DAY_DIR/reports/capture-report.md"
+    capture_report || true
   }
   trap cleanup EXIT
   trap 'echo "Stopping capture session..."; exit 130' INT TERM
@@ -536,8 +641,18 @@ case "$cmd" in
     shift
     browser_watch "$@"
     ;;
+  chrome-actions)
+    shift
+    chrome_actions_watch "$@"
+    ;;
   report)
     capture_report
+    ;;
+  launch-terminal-session)
+    launch_terminal_session
+    ;;
+  install-login-terminal)
+    install_login_terminal
     ;;
   install-hammerspoon)
     install_hammerspoon

@@ -7,9 +7,7 @@ power user from a fresh Mac setup onward. This repo currently supports the
 recording-side capture workflow for that series.
 
 Agents working here should optimize for practical, repeatable workflows that make
-each day easy to record and verify. Treat raw recordings, browser timelines,
-terminal commands, input logs, transcripts, screenshots, and activity logs as
-private until a redaction/review pass proves they are safe to publish.
+each day easy to record and verify. Treat raw recordings, browser timelines, browser action logs, terminal commands, input logs, transcripts, screenshots, and activity logs as private until a redaction/review pass proves they are safe to publish.
 
 ## Capture Scope
 
@@ -22,6 +20,7 @@ Capture streams:
 - `inputs.jsonl` - Hammerspoon keyboard/mouse/scroll events.
 - `activity.jsonl` - Hammerspoon app/window activity ticks.
 - `browser/url-timeline.jsonl` - Chrome/Safari/Chromium tab URL snapshots.
+- `browser/actions.jsonl` - Google Chrome website click/input/submit/scroll events with replay-oriented selectors.
 - `terminal/commands.jsonl` - zsh command start/end/cwd/status logs.
 - `reports/doctor-report.md` - pre-session machine health.
 - `reports/capture-report.md` - post-session stream coverage.
@@ -85,6 +84,7 @@ Useful overrides:
 ```sh
 Z2H_RECORD_SECONDS=14400 Z2H_SEGMENT_SECONDS=600 ./bin/z2h session
 Z2H_BROWSER_INTERVAL=5 ./bin/z2h session
+Z2H_CHROME_ACTION_INTERVAL=2 ./bin/z2h session
 ```
 
 ## Permissions To Check
