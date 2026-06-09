@@ -1065,8 +1065,16 @@ HTML_PAGE = r"""<!doctype html>
     }
     .tabs {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 6px;
+    }
+    .tabs button {
+      min-width: 0;
+      padding: 0 5px;
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .tabs button.active {
       background: var(--steel);
@@ -1089,6 +1097,16 @@ HTML_PAGE = r"""<!doctype html>
     .list {
       overflow: auto;
       padding: 10px;
+    }
+    .sample-note {
+      margin: 0 0 8px;
+      padding: 8px 9px;
+      border: 1px dashed var(--line);
+      border-radius: 6px;
+      background: rgba(255, 250, 240, 0.65);
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.45;
     }
     .chunk {
       width: 100%;
@@ -1325,6 +1343,7 @@ HTML_PAGE = r"""<!doctype html>
         <div class="tabs">
           <button type="button" data-system="all" class="active">All</button>
           <button type="button" data-system="z2h">Z2H</button>
+          <button type="button" data-system="daytracker">DayTracker</button>
           <button type="button" data-system="screenpipe">Screenpipe</button>
         </div>
         <select id="streamFilter" aria-label="Stream filter"></select>
@@ -1418,6 +1437,35 @@ HTML_PAGE = r"""<!doctype html>
       });
     }
 
+    function sidebarGroupKey(chunk) {
+      if (state.query.trim() || state.selectedStream !== 'all') {
+        return chunk.sourceId || `${chunk.system}:${chunk.stream}:${chunk.path || chunk.title}`;
+      }
+      return `${chunk.system}:${chunk.stream}`;
+    }
+
+    function sampledChunks(chunks) {
+      const groups = new Map();
+      chunks.forEach(chunk => {
+        const key = sidebarGroupKey(chunk);
+        if (!groups.has(key)) {
+          groups.set(key, { first: chunk, last: chunk, total: 0 });
+        }
+        const group = groups.get(key);
+        group.last = chunk;
+        group.total += 1;
+      });
+
+      const sampled = [];
+      groups.forEach(group => {
+        sampled.push(group.first);
+        if (group.last.id !== group.first.id) {
+          sampled.push(group.last);
+        }
+      });
+      return { chunks: sampled, hidden: Math.max(0, chunks.length - sampled.length), groups: groups.size };
+    }
+
     function renderStats() {
       const stats = state.index.stats;
       els.stats.innerHTML = [
@@ -1441,12 +1489,17 @@ HTML_PAGE = r"""<!doctype html>
     }
 
     function renderChunkList() {
-      const chunks = filteredChunks();
+      const filtered = filteredChunks();
+      const sampled = sampledChunks(filtered);
+      const chunks = sampled.chunks;
       if (!chunks.length) {
         els.chunkList.innerHTML = '<div class="empty">No chunks match the current filters.</div>';
         return;
       }
-      els.chunkList.innerHTML = chunks.map(chunk => {
+      const note = sampled.hidden
+        ? `<div class="sample-note">Showing ${chunks.length} representative chunks across ${sampled.groups} groups. ${sampled.hidden} matching chunks are hidden here; use stream/search filters to drill in.</div>`
+        : '';
+      els.chunkList.innerHTML = note + chunks.map(chunk => {
         const active = state.selected?.id === chunk.id ? ' active' : '';
         const count = chunk.summary?.recordCount ?? '';
         const mediaCount = (chunk.mediaIds || []).length;
