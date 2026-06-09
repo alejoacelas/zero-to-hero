@@ -34,6 +34,8 @@ cd ~/code/zero-to-hero
 
 This installs the Brewfile tools, installs the Hammerspoon loader, installs zsh command logging hooks, opens Hammerspoon, and creates the capture folders. KeyCastr is still installed, but it only opens automatically when `Z2H_OPEN_KEYCASTR=1`.
 
+The Brewfile includes `rclone` for remote backup staging. Configure the remote after permissions are working.
+
 Open a new terminal after bootstrap so zsh command logging is active.
 
 ## 5. Grant macOS Permissions
@@ -126,6 +128,16 @@ Expected files:
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/inputs.jsonl
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/activity.jsonl
 ~/Movies/zero-to-hero/day-YYYY-MM-DD/reports/capture-report.md
+~/Movies/zero-to-hero/day-YYYY-MM-DD/reports/archive-manifest.json
+~/Movies/zero-to-hero/day-YYYY-MM-DD/agents/agent-sources.jsonl
+```
+
+Additional files appear when using login startup, `./bin/z2h terminal`, or `./bin/z2h run -- ...`:
+
+```text
+~/Movies/zero-to-hero/day-YYYY-MM-DD/terminal/terminal-*.cast
+~/Movies/zero-to-hero/day-YYYY-MM-DD/terminal/command-output/*/stdout.log
+~/Movies/zero-to-hero/day-YYYY-MM-DD/terminal/command-output/*/stderr.log
 ```
 
 Search for the smoke phrase:
@@ -152,11 +164,47 @@ Useful overrides:
 Z2H_RECORD_SECONDS=14400 Z2H_SEGMENT_SECONDS=600 ./bin/z2h session
 Z2H_BROWSER_INTERVAL=5 ./bin/z2h session
 Z2H_CHROME_ACTION_INTERVAL=2 ./bin/z2h session
+Z2H_BACKUP_INTERVAL=300 ./bin/z2h session
 ```
 
-Stop with `Ctrl-C` in the terminal running the session. The cleanup path stops the browser URL and Chrome action watchers, refreshes video sidecars, rebuilds readable inputs when possible, and writes `capture-report.md`.
+Stop with `Ctrl-C` in the terminal running the session. The cleanup path stops the browser URL, Chrome action, and backup watchers, refreshes video sidecars, rebuilds readable inputs when possible, writes `capture-report.md`, writes `archive-manifest.json`, copies today's local Codex/Claude transcript files into `agents/`, and runs a final backup when `Z2H_BACKUP_REMOTE` is configured.
 
-## 9. Optional Login Startup
+## 9. Configure Remote Backup
+
+The backup path is built for append-friendly object storage. It stages files under content-addressed `objects/sha256/...` paths plus timestamped backup manifests, then uploads with `rclone copy --ignore-existing --immutable`. That avoids rewriting remote objects when local JSONL logs keep growing.
+
+Recommended remote: Cloudflare R2 through `rclone`'s S3 backend.
+
+1. Create an R2 bucket for the archive.
+2. Create R2 access keys with write access to that bucket.
+3. Run `rclone config` and create an S3-compatible remote, for example `z2h-r2`.
+4. Set the backup destination in the login environment file:
+
+```sh
+mkdir -p "$HOME/Library/Application Support/ZeroToHero"
+cat >> "$HOME/Library/Application Support/ZeroToHero/env" <<'EOF'
+Z2H_BACKUP_REMOTE=z2h-r2:zero-to-hero-capture
+Z2H_BACKUP_PREFIX=fresh-mac
+Z2H_BACKUP_INTERVAL=300
+Z2H_AGENT_ARCHIVE_MODE=copy
+Z2H_OPEN_CAPTURED_SHELL=1
+EOF
+```
+
+Manual backup test:
+
+```sh
+./bin/z2h manifest
+./bin/z2h backup
+```
+
+The local staging cache is under:
+
+```text
+~/.cache/zero-to-hero/backup-stage/
+```
+
+## 10. Optional Login Startup
 
 Install a user LaunchAgent that opens a new Terminal window and runs `./bin/z2h session` at the next macOS login:
 
@@ -164,7 +212,9 @@ Install a user LaunchAgent that opens a new Terminal window and runs `./bin/z2h 
 ./bin/z2h install-login-terminal
 ```
 
-The command prints the full path to the installed LaunchAgent. To start the same Terminal command immediately without waiting for login:
+The command prints the full path to the installed LaunchAgent and environment file. By default it also opens a second Terminal running `./bin/z2h terminal`, which gives you a replayable asciinema shell immediately after login.
+
+To start the same Terminal commands immediately without waiting for login:
 
 ```sh
 ./bin/z2h launch-terminal-session

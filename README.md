@@ -48,6 +48,11 @@ That sample shows a short screen recording lined up with input/activity logs. Th
 | Browser URL timeline | AppleScript browser poller | `browser: "Google Chrome"`, `url: "chrome://newtab/"` |
 | Chrome website actions | AppleScript-injected page recorder | `event_type: "click"`, `target.selector: "button[name=\"save\"]"` |
 | Terminal commands | zsh `preexec`/`precmd` hooks | `command: "echo z2h-hook-smoke-20260606"`, `status: 0` |
+| Terminal replay | asciinema, opened at login by default | `terminal/terminal-YYYYMMDD-HHMMSS.cast` |
+| Captured command output | `z2h run -- ...` | `terminal/command-output/.../stdout.log` and `stderr.log` |
+| Agent transcript archive | local Codex/Claude session files | `agents/codex/...`, `agents/claude/...` |
+| Archive manifest | `tools/archive_manifest.py` | `reports/archive-manifest.json` |
+| Remote backup staging | content-addressed `rclone` upload | `objects/sha256/...`, `manifests/day-.../*.json` |
 | Visual keystroke overlay | KeyCastr, optional | keys appear in the screen recording when `Z2H_OPEN_KEYCASTR=1` |
 | Capture health | `z2h doctor` and `z2h report` | checks tools, permissions, fresh logs, disk, and stream gaps |
 
@@ -113,6 +118,8 @@ The main recording command is:
 
 It runs the doctor, starts browser URL capture, starts Chrome website action capture, records screen segments, syncs metadata, rebuilds readable inputs, and writes the capture report.
 
+It also writes `reports/archive-manifest.json`, copies recent Codex/Claude transcript files into `agents/` by default, and runs a final backup when `Z2H_BACKUP_REMOTE` is configured. During a session, `Z2H_BACKUP_INTERVAL=300` starts a background backup watcher.
+
 Chrome website action capture writes to:
 
 ```text
@@ -126,5 +133,13 @@ To make macOS open Terminal and start the capture command on the next login:
 ```sh
 ./bin/z2h install-login-terminal
 ```
+
+That installs an environment file at:
+
+```text
+~/Library/Application Support/ZeroToHero/env
+```
+
+Set `Z2H_BACKUP_REMOTE` there after configuring `rclone`. By default login startup opens one Terminal running `./bin/z2h session` and a second Terminal running `./bin/z2h terminal`, so there is a replayable shell available immediately.
 
 Setup instructions and agent runbooks live in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md), not here.

@@ -22,11 +22,16 @@ Capture streams:
 - `browser/url-timeline.jsonl` - Chrome/Safari/Chromium tab URL snapshots.
 - `browser/actions.jsonl` - Google Chrome website click/input/submit/scroll events with replay-oriented selectors.
 - `terminal/commands.jsonl` - zsh command start/end/cwd/status logs.
+- `terminal/terminal-*.cast` - asciinema terminal replay captures.
+- `terminal/command-output/*/{stdout,stderr}.log` - explicit `z2h run -- ...` command output captures.
+- `agents/` - copied local Codex/Claude transcript files for the day.
 - `reports/doctor-report.md` - pre-session machine health.
 - `reports/capture-report.md` - post-session stream coverage.
+- `reports/archive-manifest.json` - daily file inventory and agent transcript archive manifest.
 
 Do not add OCR, transcription, redaction, editing, or dependency-graph indexing
-unless the user explicitly asks to move beyond capture.
+unless the user explicitly asks to move beyond capture. Raw capture, manifesting,
+backup staging, and local transcript copying are in scope.
 
 ## Fresh Mac Setup
 
@@ -76,6 +81,8 @@ After a session:
 ./bin/z2h sync
 ./bin/z2h inputs
 ./bin/z2h report
+./bin/z2h manifest
+./bin/z2h backup
 ./bin/z2h folder
 ```
 
@@ -85,7 +92,13 @@ Useful overrides:
 Z2H_RECORD_SECONDS=14400 Z2H_SEGMENT_SECONDS=600 ./bin/z2h session
 Z2H_BROWSER_INTERVAL=5 ./bin/z2h session
 Z2H_CHROME_ACTION_INTERVAL=2 ./bin/z2h session
+Z2H_BACKUP_INTERVAL=300 ./bin/z2h session
 ```
+
+Remote backup uses `rclone` with `Z2H_BACKUP_REMOTE`, for example a Cloudflare
+R2 remote such as `z2h-r2:zero-to-hero-capture`. The backup command stages
+content-addressed objects under `~/.cache/zero-to-hero/backup-stage/` and uploads
+with `rclone copy --ignore-existing --immutable`.
 
 ## Permissions To Check
 

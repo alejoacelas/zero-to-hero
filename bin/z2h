@@ -8,6 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 Z2H_SESSION_BROWSER_PID=""
 Z2H_SESSION_CHROME_ACTIONS_PID=""
+Z2H_SESSION_BACKUP_PID=""
 
 usage() {
   cat <<'EOF'
@@ -25,8 +26,11 @@ Usage:
   z2h chrome-actions [N]
                          Record Google Chrome website actions every N seconds
   z2h report            Write capture-stream health report
+  z2h manifest          Copy agent transcripts and write archive manifest
+  z2h backup            Stage and upload today's folder with rclone
+  z2h backup-watch [N]  Run z2h backup every N seconds
   z2h launch-terminal-session
-                         Open Terminal and run ./bin/z2h session
+                         Open Terminal and run ./bin/z2h session plus a captured shell
   z2h install-login-terminal
                          Open a Terminal capture session at macOS login
   z2h install-hammerspoon
@@ -34,6 +38,7 @@ Usage:
   z2h install-shell-hooks
                          Install zsh command logging hooks
   z2h terminal          Record a terminal session with asciinema
+  z2h run -- CMD ...    Run one command while teeing stdout/stderr to files
   z2h inputs            Convert inputs.jsonl into readable Markdown/TSV
   z2h watch-inputs [N]  Rebuild readable inputs every N seconds (default: 30)
   z2h folder            Open today's capture folder
@@ -48,12 +53,19 @@ Environment:
   Z2H_BROWSER_INTERVAL  Default: 2
   Z2H_CHROME_ACTION_INTERVAL
                          Default: 1
+  Z2H_AGENT_ARCHIVE_MODE
+                         off, metadata, or copy. Default: copy
+  Z2H_BACKUP_REMOTE     rclone destination, e.g. z2h-r2:zero-to-hero-capture
+  Z2H_BACKUP_PREFIX     Remote prefix. Default: $(hostname -s)
+  Z2H_BACKUP_INTERVAL   Backup watcher interval. Default: 300
+  Z2H_OPEN_CAPTURED_SHELL
+                         Set to 0 to skip opening an asciinema shell at login
   Z2H_OPEN_KEYCASTR     Set to 1 to open KeyCastr with capture helpers
 EOF
 }
 
 ensure_day_dirs() {
-  mkdir -p "$DAY_DIR/raw" "$DAY_DIR/terminal" "$DAY_DIR/transcript" "$DAY_DIR/exports" "$DAY_DIR/browser" "$DAY_DIR/reports"
+  mkdir -p "$DAY_DIR/raw" "$DAY_DIR/terminal" "$DAY_DIR/transcript" "$DAY_DIR/exports" "$DAY_DIR/browser" "$DAY_DIR/reports" "$DAY_DIR/agents"
 }
 
 open_capture_helpers() {
@@ -118,7 +130,7 @@ EOF
   if [[ -f "$REPO_DIR/Brewfile" ]]; then
     brew bundle --no-upgrade --file "$REPO_DIR/Brewfile"
   else
-    brew install uv jq ffmpeg asciinema
+    brew install uv jq ffmpeg asciinema rclone
     brew install --cask hammerspoon keycastr obs google-chrome
   fi
   install_hammerspoon
@@ -170,6 +182,61 @@ capture_report() {
     --output "$DAY_DIR/reports/capture-report.md"
 }
 
+archive_manifest() {
+  ensure_day_dirs
+  uv run "$REPO_DIR/tools/archive_manifest.py" \
+    --repo-dir "$REPO_DIR" \
+    --day-dir "$DAY_DIR" \
+    --output "$DAY_DIR/reports/archive-manifest.json" \
+    --agent-mode "${Z2H_AGENT_ARCHIVE_MODE:-copy}" \
+    --agent-scope "${Z2H_AGENT_ARCHIVE_SCOPE:-today}"
+}
+
+backup_once() {
+  ensure_day_dirs
+  local remote="${Z2H_BACKUP_REMOTE:-}"
+  if [[ -z "$remote" ]]; then
+    echo "Z2H_BACKUP_REMOTE is not set; skipping backup." >&2
+    return 0
+  fi
+  if ! command -v rclone >/dev/null 2>&1; then
+    echo "rclone is required for z2h backup. Run ./bin/z2h bootstrap or brew install rclone." >&2
+    return 1
+  fi
+
+  archive_manifest >/dev/null 2>&1 || true
+
+  local stage_root="${Z2H_BACKUP_STAGE_ROOT:-$HOME/.cache/zero-to-hero/backup-stage}"
+  local stage_dir
+  stage_dir="$(uv run "$REPO_DIR/tools/backup_stage.py" \
+    --day-dir "$DAY_DIR" \
+    --stage-root "$stage_root")"
+
+  local prefix="${Z2H_BACKUP_PREFIX:-$(hostname -s)}"
+  local destination="${remote%/}/${prefix%/}"
+  echo "Backup stage: $stage_dir"
+  echo "Backup destination: $destination"
+  rclone copy "$stage_dir" "$destination" \
+    --ignore-existing \
+    --immutable \
+    --transfers "${Z2H_BACKUP_TRANSFERS:-4}" \
+    --checkers "${Z2H_BACKUP_CHECKERS:-8}" \
+    ${Z2H_BACKUP_RCLONE_FLAGS:-}
+}
+
+backup_watch() {
+  ensure_day_dirs
+  local seconds="${1:-${Z2H_BACKUP_INTERVAL:-300}}"
+  if [[ -z "${Z2H_BACKUP_REMOTE:-}" ]]; then
+    echo "Z2H_BACKUP_REMOTE is not set; backup watcher will not run." >&2
+    return 0
+  fi
+  while true; do
+    backup_once || true
+    sleep "$seconds"
+  done
+}
+
 applescript_literal() {
   local value="$1"
   value="${value//\\/\\\\}"
@@ -192,17 +259,49 @@ tell application "Terminal"
 end tell
 EOF
   echo "Opened Terminal command: $command"
+
+  if [[ "${Z2H_OPEN_CAPTURED_SHELL:-1}" == "1" ]]; then
+    local shell_command shell_escaped
+    shell_command="cd $(printf '%q' "$REPO_DIR") && ./bin/z2h terminal"
+    shell_escaped="$(applescript_literal "$shell_command")"
+    osascript <<EOF
+tell application "Terminal"
+  activate
+  do script $shell_escaped
+end tell
+EOF
+    echo "Opened captured terminal shell: $shell_command"
+  fi
 }
 
 install_login_terminal() {
   local support_dir="$HOME/Library/Application Support/ZeroToHero"
   local launcher="$support_dir/start-terminal-session.sh"
+  local env_file="$support_dir/env"
   local plist="$HOME/Library/LaunchAgents/com.zero-to-hero.capture-terminal.plist"
   mkdir -p "$support_dir" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+
+  if [[ ! -f "$env_file" ]]; then
+    cat > "$env_file" <<EOF
+# Zero to Hero login capture environment.
+# Configure rclone for Cloudflare R2, then uncomment:
+# Z2H_BACKUP_REMOTE=z2h-r2:zero-to-hero-capture
+# Z2H_BACKUP_PREFIX=$(hostname -s)
+# Z2H_BACKUP_INTERVAL=300
+Z2H_AGENT_ARCHIVE_MODE=copy
+Z2H_OPEN_CAPTURED_SHELL=1
+EOF
+  fi
 
   cat > "$launcher" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -f "$env_file" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$env_file"
+  set +a
+fi
 exec "$REPO_DIR/bin/z2h" launch-terminal-session
 EOF
   chmod +x "$launcher"
@@ -230,7 +329,10 @@ EOF
 
   echo "Installed login Terminal launcher:"
   echo "  $plist"
+  echo "Environment file:"
+  echo "  $env_file"
   echo "It will open Terminal and run ./bin/z2h session at the next macOS login."
+  echo "By default it also opens a second Terminal running ./bin/z2h terminal."
   echo "Start it now with: ./bin/z2h launch-terminal-session"
 }
 
@@ -473,6 +575,14 @@ capture_session() {
   echo "$Z2H_SESSION_CHROME_ACTIONS_PID" > "$DAY_DIR/browser/actions-watcher.pid"
   echo "Chrome website actions: $DAY_DIR/browser/actions.jsonl"
 
+  if [[ -n "${Z2H_BACKUP_REMOTE:-}" && "${Z2H_BACKUP_INTERVAL:-300}" != "0" ]]; then
+    echo "Starting backup watcher..."
+    backup_watch "${Z2H_BACKUP_INTERVAL:-300}" > "$DAY_DIR/reports/backup-watcher.log" 2>&1 &
+    Z2H_SESSION_BACKUP_PID="$!"
+    echo "$Z2H_SESSION_BACKUP_PID" > "$DAY_DIR/reports/backup-watcher.pid"
+    echo "Backup watcher: $DAY_DIR/reports/backup-watcher.log"
+  fi
+
   cleanup() {
     trap - EXIT INT TERM
     if [[ -n "${Z2H_SESSION_BROWSER_PID:-}" ]] && kill -0 "$Z2H_SESSION_BROWSER_PID" >/dev/null 2>&1; then
@@ -483,11 +593,19 @@ capture_session() {
       kill "$Z2H_SESSION_CHROME_ACTIONS_PID" >/dev/null 2>&1 || true
       wait "$Z2H_SESSION_CHROME_ACTIONS_PID" >/dev/null 2>&1 || true
     fi
+    if [[ -n "${Z2H_SESSION_BACKUP_PID:-}" ]] && kill -0 "$Z2H_SESSION_BACKUP_PID" >/dev/null 2>&1; then
+      kill "$Z2H_SESSION_BACKUP_PID" >/dev/null 2>&1 || true
+      wait "$Z2H_SESSION_BACKUP_PID" >/dev/null 2>&1 || true
+    fi
     sync_recordings >/dev/null 2>&1 || true
     if [[ -f "$DAY_DIR/inputs.jsonl" ]]; then
       readable_inputs >/dev/null 2>&1 || true
     fi
     capture_report || true
+    archive_manifest || true
+    if [[ -n "${Z2H_BACKUP_REMOTE:-}" ]]; then
+      backup_once || true
+    fi
   }
   trap cleanup EXIT
   trap 'echo "Stopping capture session..."; exit 130' INT TERM
@@ -543,6 +661,68 @@ record_terminal() {
   echo "Recording terminal session to: $out"
   echo "Exit the shell to stop the terminal recording."
   asciinema rec "$out"
+}
+
+run_captured() {
+  ensure_day_dirs
+  if [[ "${1:-}" == "--" ]]; then
+    shift
+  fi
+  if [[ "$#" -eq 0 ]]; then
+    echo "Missing command. Usage: ./bin/z2h run -- CMD ..." >&2
+    exit 1
+  fi
+
+  local command_id out_dir stdout_path stderr_path meta_path start_utc start_ms end_utc end_ms status command_text
+  command_id="run-$(date +%Y%m%d-%H%M%S)-$$"
+  out_dir="$DAY_DIR/terminal/command-output/$command_id"
+  mkdir -p "$out_dir"
+  stdout_path="$out_dir/stdout.log"
+  stderr_path="$out_dir/stderr.log"
+  meta_path="$out_dir/meta.json"
+  start_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  start_ms="$(date +%s)000"
+  command_text="$*"
+
+  echo "Captured command id: $command_id"
+  echo "stdout: $stdout_path"
+  echo "stderr: $stderr_path"
+
+  set +e
+  "$@" > >(tee "$stdout_path") 2> >(tee "$stderr_path" >&2)
+  status=$?
+  set -e
+
+  end_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  end_ms="$(date +%s)000"
+  jq -cn \
+    --arg kind "terminal_command_output" \
+    --arg command_id "$command_id" \
+    --arg cwd "$PWD" \
+    --arg command "$command_text" \
+    --arg stdout_path "$stdout_path" \
+    --arg stderr_path "$stderr_path" \
+    --arg start_utc "$start_utc" \
+    --arg start_ms "$start_ms" \
+    --arg end_utc "$end_utc" \
+    --arg end_ms "$end_ms" \
+    --arg status "$status" \
+    '{
+      kind: $kind,
+      schema_version: 1,
+      command_id: $command_id,
+      cwd: $cwd,
+      command: $command,
+      stdout_path: $stdout_path,
+      stderr_path: $stderr_path,
+      started_at_utc: $start_utc,
+      started_at_unix_ms: ($start_ms | tonumber),
+      ended_at_utc: $end_utc,
+      ended_at_unix_ms: ($end_ms | tonumber),
+      status: ($status | tonumber)
+    }' > "$meta_path"
+  echo "metadata: $meta_path"
+  return "$status"
 }
 
 open_folder() {
@@ -648,6 +828,16 @@ case "$cmd" in
   report)
     capture_report
     ;;
+  manifest)
+    archive_manifest
+    ;;
+  backup)
+    backup_once
+    ;;
+  backup-watch)
+    shift
+    backup_watch "$@"
+    ;;
   launch-terminal-session)
     launch_terminal_session
     ;;
@@ -662,6 +852,10 @@ case "$cmd" in
     ;;
   terminal)
     record_terminal
+    ;;
+  run)
+    shift
+    run_captured "$@"
     ;;
   inputs)
     shift

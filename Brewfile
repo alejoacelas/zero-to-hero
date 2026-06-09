@@ -2,6 +2,7 @@ brew "uv"
 brew "jq"
 brew "ffmpeg"
 brew "asciinema"
+brew "rclone"
 
 cask "hammerspoon"
 cask "keycastr"
