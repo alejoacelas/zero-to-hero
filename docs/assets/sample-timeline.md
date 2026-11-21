@@ -1,6 +1,6 @@
 # Sample Capture Timeline
 
-Clip: [sample-capture.mp4](sample-capture.mp4)
+The clip this timeline describes is not in the repository.
 
 Source video:
 

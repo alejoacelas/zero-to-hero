@@ -26,11 +26,7 @@ The output goes under:
 
 ## Sample
 
-Small synced sample clip:
-
-[docs/assets/sample-capture.mp4](docs/assets/sample-capture.mp4)
-
-Timeline for that clip:
+Timeline of a sample clip (the clip itself is not in the repository):
 
 [docs/assets/sample-timeline.md](docs/assets/sample-timeline.md)
 
